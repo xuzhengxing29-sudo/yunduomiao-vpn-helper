@@ -628,3 +628,11 @@ func (r *Remote) Exec(cmd string, timeout time.Duration) (string, int, string, e
 	}
 	return raw, exitCode, r.cwd, nil
 }
+
+// LogWriter 返回这条连接的运行日志写入器（用来把新发现的密码/令牌加入隐藏名单）。
+func (r *Remote) LogWriter() io.Writer {
+	if r == nil {
+		return nil
+	}
+	return r.Log
+}

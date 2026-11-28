@@ -3,23 +3,31 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
+// panelRunner 是能在服务器上跑脚本的东西（*Remote；测试里是模拟对象）。
+type panelRunner interface {
+	RunStdin(stdinData, script string) (string, error)
+}
+
 type Panel struct {
-	Remote    *Remote
+	Remote    panelRunner
 	Username  string
 	Password  string
 	Port      string
 	BasePath  string
-	APIToken  string
 	LocalURL  string
 	PublicURL string
+
+	tok *panelToken // API 令牌；同一个连接上的所有 Panel 共用一份
 }
 
 type Inbound struct {
@@ -66,13 +74,185 @@ func parseEnvFile(text string) map[string]string {
 	return m
 }
 
-func LoadPanel(r *Remote, serverIP string) (*Panel, error) {
+// ---------- API 令牌 ----------
+//
+// 新版 3x-ui 只保存令牌的哈希，`x-ui setting -getApiToken` 拿不到旧令牌，
+// 每调用一次就重新生成名为 "cli-fallback" 的令牌，旧的立刻作废。
+// 所以：
+//   - 同一个连接只在真正需要时调用 getApiToken（install-result.env 里有令牌就先用它）；
+//   - 同一个连接上的所有 Panel 共用一份令牌（panelToken），一个地方刷新了，其它地方立刻用新的；
+//   - 面板返回 401 时才刷新，并发的 401 合并成一次刷新，每个请求最多重试一次；
+//   - 刷新后的令牌仍然 401，冷却一段时间内不再刷新，直接报错，避免一直重新生成令牌。
+
+const xuiTokenScript = `/usr/local/x-ui/x-ui setting -getApiToken 2>&1`
+
+// ErrPanelToken 是令牌刷新后仍被面板拒绝时的报错。
+var errPanelToken = errors.New("面板令牌无效，请在 3x-ui 面板 设置→API 令牌 检查")
+
+// 刷新出来的令牌也被拒绝后，这段时间内不再重新生成令牌。
+var tokenRefreshCooldown = time.Minute
+
+type panelToken struct {
+	refMu sync.Mutex // 串行化"获取/刷新令牌"（会在服务器上重新生成令牌，只能一个一个来）
+
+	mu    sync.Mutex
+	value string
+	gen   int       // 每换一次令牌加一
+	badAt time.Time // 最近一次"刷新也没用"的时间
+}
+
+func (t *panelToken) get() (string, int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.value, t.gen
+}
+
+func (t *panelToken) set(v string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if v != t.value {
+		t.value = v
+		t.gen++
+	}
+	t.badAt = time.Time{}
+}
+
+// 每个连接（runner）一份令牌。
+var (
+	panelTokensMu sync.Mutex
+	panelTokens   = map[panelRunner]*panelToken{}
+)
+
+func tokenFor(r panelRunner) *panelToken {
+	panelTokensMu.Lock()
+	defer panelTokensMu.Unlock()
+	t := panelTokens[r]
+	if t == nil {
+		t = &panelToken{}
+		panelTokens[r] = t
+	}
+	return t
+}
+
+// Token 返回当前使用的面板 API 令牌。
+func (p *Panel) Token() string {
+	if p == nil || p.tok == nil {
+		return ""
+	}
+	v, _ := p.tok.get()
+	return v
+}
+
+// parseAPIToken 从 getApiToken 的输出里取令牌（兼容新旧版本：都是 "apiToken: xxx"，取最后一个）。
+func parseAPIToken(out string) string {
+	tok := ""
+	for _, line := range strings.Split(out, "\n") {
+		if _, v, ok := strings.Cut(line, "apiToken:"); ok {
+			if t := strings.Trim(strings.TrimSpace(v), `'"`); t != "" {
+				tok = t
+			}
+		}
+	}
+	return tok
+}
+
+// refreshToken 在面板返回 401 后重新获取令牌。usedGen 是那次请求用的令牌版本。
+// 返回 true 表示现在有一个新令牌可以重试。
+func (p *Panel) refreshToken(usedGen int) bool {
+	t := p.tok
+	t.refMu.Lock()
+	defer t.refMu.Unlock()
+
+	t.mu.Lock()
+	if t.gen != usedGen {
+		// 别的请求已经刷新过了（或者别处重新加载了面板），直接用新的。
+		t.mu.Unlock()
+		return true
+	}
+	if !t.badAt.IsZero() && time.Since(t.badAt) < tokenRefreshCooldown {
+		t.mu.Unlock()
+		return false
+	}
+	old := t.value
+	t.mu.Unlock()
+
+	out, _ := p.Remote.RunStdin("", xuiTokenScript+`
+echo "---ENV"
+if [ -f /etc/x-ui/install-result.env ]; then grep '^XUI_API_TOKEN=' /etc/x-ui/install-result.env; fi`)
+	tokPart, envPart, _ := strings.Cut(out, "---ENV")
+	tok := parseAPIToken(tokPart)
+	if tok == "" || tok == old {
+		// 旧版 3x-ui 拿不到新令牌时，试试安装记录里的令牌。
+		if envTok := parseEnvFile(envPart)["XUI_API_TOKEN"]; envTok != "" && envTok != old {
+			tok = envTok
+		}
+	}
+	if tok == "" || tok == old {
+		t.mu.Lock()
+		t.badAt = time.Now()
+		t.mu.Unlock()
+		return false
+	}
+	addLogSecrets(p.Remote, tok)
+	t.set(tok)
+	return true
+}
+
+func (p *Panel) markTokenBad(gen int) {
+	t := p.tok
+	t.mu.Lock()
+	if t.gen == gen {
+		t.badAt = time.Now()
+	}
+	t.mu.Unlock()
+}
+
+// withToken 用当前令牌执行 run；面板返回 401 时刷新令牌并重试一次。
+// run 返回 HTTP 状态码。
+func (p *Panel) withToken(run func(tok string) (int, error)) error {
+	if p.tok == nil {
+		p.tok = tokenFor(p.Remote)
+	}
+	tok, gen := p.tok.get()
+	code, err := run(tok)
+	if err != nil || code != 401 {
+		return err
+	}
+	if !p.refreshToken(gen) {
+		return errPanelToken
+	}
+	tok, gen = p.tok.get()
+	code, err = run(tok)
+	if err != nil {
+		return err
+	}
+	if code == 401 {
+		p.markTokenBad(gen)
+		return errPanelToken
+	}
+	return nil
+}
+
+func LoadPanel(r panelRunner, serverIP string) (*Panel, error) {
+	t := tokenFor(r)
+	// 和刷新令牌互斥：同一个连接同时只有一个地方在读取/生成令牌。
+	t.refMu.Lock()
+	defer t.refMu.Unlock()
+
+	known, _ := t.get()
+	tokenCmd := ""
+	if known == "" {
+		// install-result.env 里已经有令牌就不调用 getApiToken（新版会因此作废现有令牌）；
+		// 真的不能用时，第一次 401 会自动刷新。
+		tokenCmd = `ENVTOK=$(sed -n 's/^XUI_API_TOKEN=//p' /etc/x-ui/install-result.env 2>/dev/null | tr -d "'\"[:space:]")
+if [ -z "$ENVTOK" ]; then ` + xuiTokenScript + `; fi`
+	}
 	script := `
 if [ -f /etc/x-ui/install-result.env ]; then cat /etc/x-ui/install-result.env; fi
 echo "---SHOW"
 /usr/local/x-ui/x-ui setting -show true 2>/dev/null
 echo "---TOKEN"
-/usr/local/x-ui/x-ui setting -getApiToken 2>/dev/null
+` + tokenCmd + `
 echo "---CERT"
 /usr/local/x-ui/x-ui setting -getCert true 2>/dev/null`
 	out, err := r.RunStdin("", script)
@@ -90,7 +270,7 @@ echo "---CERT"
 		Password: env["XUI_PASSWORD"],
 		Port:     env["XUI_PANEL_PORT"],
 		BasePath: env["XUI_WEB_BASE_PATH"],
-		APIToken: env["XUI_API_TOKEN"],
+		tok:      t,
 	}
 	for _, line := range strings.Split(showPart, "\n") {
 		k, v, ok := strings.Cut(strings.TrimSpace(line), ":")
@@ -109,13 +289,17 @@ echo "---CERT"
 			p.BasePath = v
 		}
 	}
-	for _, line := range strings.Split(tokPart, "\n") {
-		if _, v, ok := strings.Cut(line, "apiToken:"); ok {
-			if tok := strings.TrimSpace(v); tok != "" {
-				p.APIToken = tok
-			}
+	if known == "" {
+		tok := env["XUI_API_TOKEN"]
+		if t2 := parseAPIToken(tokPart); t2 != "" {
+			tok = t2
+		}
+		if tok != "" {
+			t.set(tok)
 		}
 	}
+	addLogSecrets(r, p.Password, p.Token())
+
 	p.BasePath = "/" + strings.Trim(p.BasePath, "/")
 	if p.BasePath == "/" {
 		p.BasePath = ""
@@ -148,7 +332,6 @@ func (p *Panel) Call(method, path string, body any) (*apiResp, error) {
 			bodyStr = string(b)
 		}
 	}
-	stdinData := p.APIToken + "\n" + ctype + "\n" + bodyStr
 	fullURL := p.LocalURL + path
 	script := fmt.Sprintf(`
 TOKEN=$(printf '%%s\n' "$DATA" | sed -n 1p)
@@ -163,16 +346,24 @@ rc=$?
 rm -f "$BODYF" "$CFGF"
 exit $rc`, method, fullURL)
 
-	out, err := p.Remote.RunStdin(stdinData, script)
+	var rawBody string
+	var code int
+	err := p.withToken(func(tok string) (int, error) {
+		out, err := p.Remote.RunStdin(tok+"\n"+ctype+"\n"+bodyStr, script)
+		if err != nil {
+			return 0, fmt.Errorf("调用面板接口 %s 失败：%v", path, err)
+		}
+		idx := strings.LastIndex(out, "__HTTP__")
+		if idx == -1 {
+			return 0, fmt.Errorf("面板接口 %s 没有返回状态码", path)
+		}
+		rawBody = strings.TrimSpace(out[:idx])
+		code, _ = strconv.Atoi(strings.TrimSpace(out[idx+8:]))
+		return code, nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("调用面板接口 %s 失败：%v", path, err)
+		return nil, err
 	}
-	idx := strings.LastIndex(out, "__HTTP__")
-	if idx == -1 {
-		return nil, fmt.Errorf("面板接口 %s 没有返回状态码", path)
-	}
-	rawBody := strings.TrimSpace(out[:idx])
-	code, _ := strconv.Atoi(strings.TrimSpace(out[idx+8:]))
 	if code == 404 {
 		return nil, fmt.Errorf("接口不存在：%s（3x-ui 版本可能太旧，请先在服务器上运行 x-ui update）", path)
 	}
@@ -189,7 +380,7 @@ exit $rc`, method, fullURL)
 
 func okOrErr(resp *apiResp, err error, action string) error {
 	if err != nil {
-		return fmt.Errorf("%s失败：%v", action, err)
+		return fmt.Errorf("%s失败：%w", action, err)
 	}
 	if !resp.Success {
 		return fmt.Errorf("%s失败：%s", action, resp.Msg)
@@ -405,15 +596,27 @@ func (p *Panel) BackupDB() ([]byte, error) {
 	fullURL := p.LocalURL + "/panel/api/server/getDb"
 	script := fmt.Sprintf(`
 CFGF=$(mktemp); OUTF=$(mktemp); chmod 600 "$CFGF" "$OUTF"
-printf 'header = "Authorization: Bearer %%s"\n' "$DATA" > "$CFGF"
+printf 'header = "Authorization: Bearer %%s"
+' "$DATA" > "$CFGF"
 code=$(curl -sS -k -m 120 -K "$CFGF" -o "$OUTF" -w '%%{http_code}' %q)
 rc=$?
-if [ $rc -eq 0 ] && [ "$code" = 200 ]; then echo "__B64__"; base64 -w0 "$OUTF"; else echo "HTTP $code" >&2; rc=1; fi
+if [ $rc -eq 0 ] && [ "$code" = 200 ]; then echo "__B64__"; base64 -w0 "$OUTF"; else echo "__HTTP__$code"; echo "HTTP $code" >&2; rc=1; fi
 rm -f "$CFGF" "$OUTF"
 exit $rc`, fullURL)
-	out, err := p.Remote.RunStdin(p.APIToken, script)
+	var out string
+	err := p.withToken(func(tok string) (int, error) {
+		var err error
+		out, err = p.Remote.RunStdin(tok, script)
+		if err != nil {
+			if strings.Contains(out, "__HTTP__401") {
+				return 401, nil
+			}
+			return 0, fmt.Errorf("下载面板备份失败：%v", err)
+		}
+		return 200, nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("下载面板备份失败：%v", err)
+		return nil, err
 	}
 	_, b64, ok := strings.Cut(out, "__B64__")
 	if !ok {
