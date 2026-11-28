@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"unsafe"
 
@@ -63,10 +65,32 @@ func ensureSingleInstance() bool {
 		instanceMutex = h
 		return true
 	}
-	if !bringExistingWindowToFront() {
-		fatalBox("程序已经在运行", "程序已经在运行了，请在任务栏里找到已经打开的窗口。\n（调试模式下请看 界面地址.txt）")
+	if bringExistingWindowToFront() {
+		return false
 	}
+	// 窗口已经关了但程序还在后台（关窗后会保留一段时间以免丢失登录）：
+	// 直接用已有实例的地址重新打开窗口，登录状态还在。
+	if b, err := os.ReadFile(instanceURLPath()); err == nil {
+		if url := strings.TrimSpace(string(b)); url != "" && openAppWindow(url) == nil {
+			return false
+		}
+	}
+	fatalBox("程序已经在运行", "程序已经在运行了，请在任务栏里找到已经打开的窗口。\n（调试模式下请看 界面地址.txt）")
 	return false
+}
+
+// instanceURLPath 是当前实例界面地址的保存位置（在当前 Windows 用户的 AppData 里，别人读不到）。
+func instanceURLPath() string {
+	name := strings.TrimPrefix(instanceMutexName(exeDir()), `Local\`)
+	return filepath.Join(os.Getenv("LocalAppData"), "yunduomiao", name+".url")
+}
+
+// saveInstanceURL 记下本实例的界面地址，第二次双击时用它重新打开窗口。
+func saveInstanceURL(url string) {
+	p := instanceURLPath()
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err == nil {
+		_ = os.WriteFile(p, []byte(url), 0600)
+	}
 }
 
 // bringExistingWindowToFront 把已经打开的窗口带到前台，找到返回 true。

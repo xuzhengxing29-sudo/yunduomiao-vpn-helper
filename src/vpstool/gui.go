@@ -1632,8 +1632,9 @@ func runGUI() {
 	go func() {
 		_ = srv.Serve(ln)
 	}()
+	saveInstanceURL(url)
 
-	debugFlag := filepath.Join(exeDir(), "调试模式.txt")
+	debugFlag :=filepath.Join(exeDir(), "调试模式.txt")
 	if _, err := os.Stat(debugFlag); err == nil {
 		_ = os.WriteFile(filepath.Join(exeDir(), "界面地址.txt"), []byte(url), 0600)
 	} else if err := openAppWindow(url); err != nil {
