@@ -179,6 +179,7 @@ func (a *App) routes() http.Handler {
 	reg := func(p string, fn http.HandlerFunc) {
 		mux.HandleFunc(p, a.guard(p, fn))
 	}
+	a.registerSettingsRoutes(reg)
 
 	reg("/api/ping", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true})

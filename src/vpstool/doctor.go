@@ -844,10 +844,7 @@ func Diagnose(r *Remote, info *ServerInfo, outDir string, log func(string)) ([]F
 func RunFix(r *Remote, info *ServerInfo, outDir string, fix string, log func(string)) error {
 	switch fix {
 	case "bbr":
-		script := `grep -q 'tcp_congestion_control *= *bbr' /etc/sysctl.conf || printf 'net.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >> /etc/sysctl.conf
-sysctl -p >/dev/null 2>&1 || true
-[ "$(sysctl -n net.ipv4.tcp_congestion_control)" = bbr ] || { echo "这台 VPS 的内核不支持 BBR（OpenVZ 架构常见）" >&2; exit 1; }`
-		_, err := r.RunStdin("", script)
+		_, err := runTuneScript(r, doctorEnableBBRScript)
 		return err
 
 	case "ntp":
@@ -866,13 +863,7 @@ sleep 3; timedatectl show -p NTPSynchronized --value`
 		return nil
 
 	case "swap":
-		script := `if [ "$(awk '/^SwapTotal/{print $2}' /proc/meminfo)" = 0 ]; then
-  fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none
-  chmod 600 /swapfile && mkswap /swapfile >/dev/null && swapon /swapfile || { rm -f /swapfile; echo "这台 VPS 不支持添加虚拟内存" >&2; exit 1; }
-  grep -q '^/swapfile' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
-fi
-echo SWAP_OK`
-		_, err := r.RunStdin("", script)
+		_, err := runTuneScript(r, doctorEnableSwapScript)
 		return err
 
 	case "disk":
