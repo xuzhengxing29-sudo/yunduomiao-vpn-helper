@@ -150,7 +150,7 @@ func BuildLines(c PClient, inbounds []Inbound, serverIP, label string) []lineInf
 
 			name := fmt.Sprintf("%s-Hy2-%d", label, in.Port)
 			nameJSON, _ := json.Marshal(name)
-			passJSON, _ := json.Marshal(c.Password)
+			passJSON, _ := json.Marshal(c.Hy2Password())
 			var yb strings.Builder
 			fmt.Fprintf(&yb, "  - name: %s\n    type: hysteria2\n    server: %s\n    port: %d\n    password: %s\n",
 				string(nameJSON), serverIP, in.Port, string(passJSON))
@@ -176,7 +176,7 @@ func BuildLines(c PClient, inbounds []Inbound, serverIP, label string) []lineInf
 				q.Set("obfs-password", obfsPass)
 			}
 			uri := fmt.Sprintf("hysteria2://%s@%s:%d/?%s#%s",
-				url.PathEscape(c.Password), serverIP, in.Port, q.Encode(), url.PathEscape(name))
+				url.PathEscape(c.Hy2Password()), serverIP, in.Port, q.Encode(), url.PathEscape(name))
 
 			li := lineInfo{Name: name, Clash: yb.String(), URI: uri}
 			if in.Port == 8443 {
@@ -208,7 +208,7 @@ func BuildLines(c PClient, inbounds []Inbound, serverIP, label string) []lineInf
 
 			name := fmt.Sprintf("%s-Reality-%d", label, in.Port)
 			nameJSON, _ := json.Marshal(name)
-			uuidJSON, _ := json.Marshal(c.ID)
+			uuidJSON, _ := json.Marshal(c.VlessUUID())
 			var yb strings.Builder
 			fmt.Fprintf(&yb, "  - name: %s\n    type: vless\n    server: %s\n    port: %d\n    uuid: %s\n    network: tcp\n    tls: true\n    udp: true\n",
 				string(nameJSON), serverIP, in.Port, string(uuidJSON))
@@ -234,7 +234,7 @@ func BuildLines(c PClient, inbounds []Inbound, serverIP, label string) []lineInf
 				q.Set("flow", c.Flow)
 			}
 			uri := fmt.Sprintf("vless://%s@%s:%d?%s#%s",
-				c.ID, serverIP, in.Port, q.Encode(), url.PathEscape(name))
+				c.VlessUUID(), serverIP, in.Port, q.Encode(), url.PathEscape(name))
 
 			reality = append(reality, lineInfo{Name: name, Clash: yb.String(), URI: uri})
 		}

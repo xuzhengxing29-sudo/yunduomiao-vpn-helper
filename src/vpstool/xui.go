@@ -41,8 +41,35 @@ type Inbound struct {
 	Stream   json.RawMessage `json:"streamSettings"`
 }
 
+// flexID 兼容新旧 3x-ui：旧版客户端的 id 是 UUID 字符串，新版是数据库里的数字 id。
+type flexID string
+
+func (f *flexID) UnmarshalJSON(b []byte) error {
+	s := strings.TrimSpace(string(b))
+	if s == "null" {
+		*f = ""
+		return nil
+	}
+	if strings.HasPrefix(s, `"`) {
+		var v string
+		if err := json.Unmarshal(b, &v); err != nil {
+			return err
+		}
+		*f = flexID(v)
+		return nil
+	}
+	var n json.Number
+	if err := json.Unmarshal(b, &n); err != nil {
+		return err
+	}
+	*f = flexID(n.String())
+	return nil
+}
+
 type PClient struct {
-	ID         string `json:"id"`
+	ID         flexID `json:"id"`
+	UUID       string `json:"uuid"` // 新版 3x-ui：VLESS 的 UUID 单独放在这里
+	Auth       string `json:"auth"` // 新版 3x-ui：Hysteria2 密码可能放在这里
 	Email      string `json:"email"`
 	Password   string `json:"password"`
 	Flow       string `json:"flow"`
@@ -53,6 +80,22 @@ type PClient struct {
 	Down       int64  `json:"down"`
 	ExpiryTime int64  `json:"expiryTime"`
 	InboundIDs []int  `json:"inboundIds"`
+}
+
+// VlessUUID 返回生成 VLESS 配置要用的 UUID：新版用 uuid 字段，旧版 id 本身就是 UUID。
+func (c PClient) VlessUUID() string {
+	if c.UUID != "" {
+		return c.UUID
+	}
+	return string(c.ID)
+}
+
+// Hy2Password 返回 Hysteria2 的密码：优先 password，没有就用 auth。
+func (c PClient) Hy2Password() string {
+	if c.Password != "" {
+		return c.Password
+	}
+	return c.Auth
 }
 
 type apiResp struct {
