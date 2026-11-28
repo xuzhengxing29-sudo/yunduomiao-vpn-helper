@@ -75,10 +75,17 @@ const swapActiveCheck = `swapfile_active() {
 }
 `
 
+const swapTotalQuery = `awk '/^SwapTotal:/ { print $2; exit }' /proc/meminfo`
+
 const swapFstabPattern = `^[[:space:]]*/swapfile[[:space:]]+[^[:space:]]+[[:space:]]+swap([[:space:]]|$)`
 
 const enableSwapScript = openVZCheck + swapActiveCheck + ensureTrailingNewline + `
 if ! swapfile_active; then
+  swap_kb=$(` + swapTotalQuery + `)
+  if [ "${swap_kb:-0}" -gt 0 ]; then
+    echo "已有其他虚拟内存"
+    exit 0
+  fi
   if is_openvz; then echo "OpenVZ 容器的内核不支持添加 Swap 虚拟内存" >&2; exit 1; fi
   if [ -e /swapfile ] || [ -L /swapfile ]; then
     if [ -L /swapfile ] || [ ! -f /swapfile ] || ! swapon /swapfile; then
@@ -109,7 +116,7 @@ if [ -e /etc/fstab ]; then
 fi
 rm -f /swapfile`
 
-const tuneStatusScript = openVZCheck + bbrAvailableCheck + `
+const tuneStatusScript = openVZCheck + bbrAvailableCheck + swapActiveCheck + `
 cc=$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)
 printf 'TUNE_CC=%s\n' "$cc"
 if [ "$cc" = bbr ] || { ! is_openvz && { bbr_available || modprobe -n tcp_bbr >/dev/null 2>&1; }; }; then
@@ -117,8 +124,14 @@ if [ "$cc" = bbr ] || { ! is_openvz && { bbr_available || modprobe -n tcp_bbr >/
 else
   echo TUNE_BBR_SUPPORTED=no
 fi
-if [ -r /proc/swaps ]; then
-  awk '$1 == "/swapfile" { printf "TUNE_SWAP_KB=%d\n", $3; exit }' /proc/swaps
+swap_kb=$(` + swapTotalQuery + `)
+printf 'TUNE_SWAP_KB=%s\n' "${swap_kb:-0}"
+if [ "${swap_kb:-0}" -gt 0 ]; then
+  if swapfile_active; then
+    echo TUNE_SWAP_SOURCE=swapfile
+  else
+    echo TUNE_SWAP_SOURCE=other
+  fi
 fi`
 
 type tuneRunner interface {
@@ -159,8 +172,9 @@ type bbrStatus struct {
 }
 
 type swapStatus struct {
-	On     bool `json:"on"`
-	SizeMB int  `json:"sizeMB"`
+	On     bool   `json:"on"`
+	SizeMB int    `json:"sizeMB"`
+	Source string `json:"source"`
 }
 
 func readTuneStatus(remote tuneRunner) (bbrStatus, swapStatus, error) {
@@ -172,7 +186,16 @@ func readTuneStatus(remote tuneRunner) (bbrStatus, swapStatus, error) {
 	cc := env["TUNE_CC"]
 	swapKB := num(env["TUNE_SWAP_KB"])
 	return bbrStatus{On: cc == "bbr", CC: cc, Supported: env["TUNE_BBR_SUPPORTED"] == "yes"},
-		swapStatus{On: swapKB > 0, SizeMB: (swapKB + 512) / 1024}, nil
+		swapStatus{On: swapKB > 0, SizeMB: (swapKB + 512) / 1024, Source: env["TUNE_SWAP_SOURCE"]}, nil
+}
+
+func (a *App) tuneSession(w http.ResponseWriter) *session {
+	sess, err := a.session()
+	if err != nil {
+		fail(w, errors.New("请先登录服务器"))
+		return nil
+	}
+	return sess
 }
 
 func (a *App) apiTuneStatus(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +204,7 @@ func (a *App) apiTuneStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	sess := a.settingsSession(w)
+	sess := a.tuneSession(w)
 	if sess == nil {
 		return
 	}
@@ -200,7 +223,7 @@ func (a *App) apiTuneSwitch(set func(tuneRunner, bool) error) http.HandlerFunc {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		sess := a.settingsSession(w)
+		sess := a.tuneSession(w)
 		if sess == nil {
 			return
 		}

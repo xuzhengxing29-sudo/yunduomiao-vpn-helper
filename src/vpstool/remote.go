@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -56,7 +57,11 @@ func (s connState) String() string {
 }
 
 // autoReconnect 控制断线后是否自动重连（默认开）；设置模块会写它。
-var autoReconnect = true
+var autoReconnect atomic.Bool
+
+func init() {
+	autoReconnect.Store(true)
+}
 
 // 以下为可调参数（测试里会改小）。
 var (
@@ -298,7 +303,7 @@ func (r *Remote) drop(cli *ssh.Client) {
 		r.mu.Unlock()
 		return
 	}
-	if !autoReconnect {
+	if !autoReconnect.Load() {
 		r.setStateLocked(stateDisconnected)
 		r.mu.Unlock()
 		_ = cli.Close()

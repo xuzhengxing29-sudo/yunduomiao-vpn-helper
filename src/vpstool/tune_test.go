@@ -27,7 +27,7 @@ func (r *tuneRecorder) RunStdin(_ string, script string) (string, error) {
 func TestTuneScriptsAndStatus(t *testing.T) {
 	r := &tuneRecorder{run: func(script string) (string, error) {
 		if script == tuneStatusScript {
-			return "TUNE_CC=bbr\nTUNE_BBR_SUPPORTED=yes\nTUNE_SWAP_KB=1048572\n", nil
+			return "TUNE_CC=bbr\nTUNE_BBR_SUPPORTED=yes\nTUNE_SWAP_KB=1048572\nTUNE_SWAP_SOURCE=swapfile\n", nil
 		}
 		return "", nil
 	}}
@@ -52,7 +52,7 @@ func TestTuneScriptsAndStatus(t *testing.T) {
 		}
 	}
 	bbr, swap, err := readTuneStatus(r)
-	if err != nil || bbr != (bbrStatus{On: true, CC: "bbr", Supported: true}) || swap != (swapStatus{On: true, SizeMB: 1024}) {
+	if err != nil || bbr != (bbrStatus{On: true, CC: "bbr", Supported: true}) || swap != (swapStatus{On: true, SizeMB: 1024, Source: "swapfile"}) {
 		t.Fatalf("status: BBR %+v, Swap %+v, error %v", bbr, swap, err)
 	}
 }
@@ -105,7 +105,8 @@ func TestDeploymentTuningSettings(t *testing.T) {
 	}
 }
 
-func TestSettingsAndTuneRoutesRequireLogin(t *testing.T) {
+func TestSettingsAndTuneRoutesAuthorization(t *testing.T) {
+	useTestSettings(t)
 	app := &App{token: "test-token"}
 	mux := http.NewServeMux()
 	app.registerSettingsRoutes(func(path string, handler http.HandlerFunc) { mux.Handle(path, handler) })
@@ -119,6 +120,9 @@ func TestSettingsAndTuneRoutesRequireLogin(t *testing.T) {
 		guarded.ServeHTTP(w, req)
 		if w.Code != http.StatusForbidden {
 			t.Errorf("%s %s without token: status %d", request.method, request.path, w.Code)
+		}
+		if request.path == "/api/settings" {
+			continue
 		}
 		w = httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
@@ -159,6 +163,7 @@ func TestTuneSwitchRequiresBoolean(t *testing.T) {
 // Execute the recorded scripts against a fake sysctl, swap tools, and temporary files.
 const tuneShellStubs = `
 PATH=/usr/bin:$PATH
+awk 'NR > 1 { total += $3 } END { printf "SwapTotal: %d kB\n", total }' fixture/swaps > fixture/meminfo
 systemd-detect-virt() {
   if [ -e fixture/openvz ]; then echo openvz; else echo none; return 1; fi
 }
@@ -222,18 +227,21 @@ func TestTuneScriptsAreIdempotent(t *testing.T) {
 	}
 	const sysctl = "vm.swappiness = 15\nnet.core.default_qdisc = pfifo_fast"
 	const fstab = "/dev/vdb none swap sw 0 0"
+	const swapHeader = "Filename Type Size Used Priority\n"
 	const otherSwap = "/dev/vdb partition 524288 0 -1\n"
 	write("sysctl.conf", sysctl)
 	write("fstab", fstab)
-	write("swaps", otherSwap)
+	write("swaps", swapHeader+otherSwap)
 	write("cc", "cubic\n")
 	write("algorithms", "reno cubic bbr\n")
-	paths := strings.NewReplacer("/etc/sysctl.conf", "fixture/sysctl.conf", "/etc/fstab", "fixture/fstab", "/swapfile", "fixture/swapfile", "/proc/swaps", "fixture/swaps", "/proc/vz", "fixture/vz", "/proc/bc", "fixture/bc")
+	paths := strings.NewReplacer("/etc/sysctl.conf", "fixture/sysctl.conf", "/etc/fstab", "fixture/fstab", "/swapfile", "fixture/swapfile", "/proc/swaps", "fixture/swaps", "/proc/meminfo", "fixture/meminfo", "/proc/vz", "fixture/vz", "/proc/bc", "fixture/bc")
+	var lastOutput string
 	r := &tuneRecorder{run: func(script string) (string, error) {
 		cmd := exec.Command(bash, "--noprofile", "--norc", "-s")
 		cmd.Dir = root
 		cmd.Stdin = strings.NewReader(tuneShellStubs + paths.Replace(script) + "\n")
 		out, err := cmd.CombinedOutput()
+		lastOutput = string(out)
 		if err != nil {
 			return string(out), errors.New(strings.TrimSpace(string(out)) + ": " + err.Error())
 		}
@@ -245,6 +253,24 @@ func TestTuneScriptsAreIdempotent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	t.Run("skips existing other swap", func(t *testing.T) {
+		if err := setSwap(r, true); err != nil || strings.TrimSpace(lastOutput) != "已有其他虚拟内存" {
+			t.Fatalf("enable with existing swap: %q, error=%v", lastOutput, err)
+		}
+		for _, name := range []string{"swapfile", "allocations"} {
+			if _, err := os.Stat(filepath.Join(root, "fixture", name)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("unexpected %s after skip: %v", name, err)
+			}
+		}
+		if read("fstab") != fstab || read("swaps") != swapHeader+otherSwap {
+			t.Error("skip changed the existing swap configuration")
+		}
+		_, swap, err := readTuneStatus(r)
+		if err != nil || swap != (swapStatus{On: true, SizeMB: 512, Source: "other"}) {
+			t.Fatalf("status with existing swap: %+v, error=%v", swap, err)
+		}
+	})
+	write("swaps", swapHeader)
 	for i := 0; i < 2; i++ {
 		toggle(setBBR, true)
 		toggle(setSwap, true)
@@ -259,8 +285,13 @@ func TestTuneScriptsAreIdempotent(t *testing.T) {
 		t.Errorf("Swap allocation should run once at 1 GB, got %q", got)
 	}
 	bbr, swap, err := readTuneStatus(r)
-	if err != nil || !bbr.On || !bbr.Supported || bbr.CC != "bbr" || !swap.On || swap.SizeMB != 1024 {
+	if err != nil || !bbr.On || !bbr.Supported || bbr.CC != "bbr" || swap != (swapStatus{On: true, SizeMB: 1024, Source: "swapfile"}) {
 		t.Fatalf("enabled status: BBR=%+v Swap=%+v error=%v", bbr, swap, err)
+	}
+	write("swaps", read("swaps")+otherSwap)
+	_, swap, err = readTuneStatus(r)
+	if err != nil || swap != (swapStatus{On: true, SizeMB: 1536, Source: "swapfile"}) {
+		t.Fatalf("status with both swap sources: %+v, error=%v", swap, err)
 	}
 	write("swapoff-fails", "1")
 	if err := setSwap(r, false); err == nil || !strings.Contains(err.Error(), "无法关闭 Swap") {
@@ -276,7 +307,7 @@ func TestTuneScriptsAreIdempotent(t *testing.T) {
 		toggle(setBBR, false)
 		toggle(setSwap, false)
 	}
-	if read("sysctl.conf") != sysctl+"\n" || read("fstab") != fstab+"\n" || read("swaps") != otherSwap {
+	if read("sysctl.conf") != sysctl+"\n" || read("fstab") != fstab+"\n" || read("swaps") != swapHeader+otherSwap {
 		t.Fatal("disabling tuning changed unrelated configuration")
 	}
 	if _, err := os.Stat(filepath.Join(root, "fixture", "swapfile")); !errors.Is(err, os.ErrNotExist) {
@@ -284,13 +315,14 @@ func TestTuneScriptsAreIdempotent(t *testing.T) {
 	}
 	write("openvz", "1")
 	write("algorithms", "reno cubic\n")
+	write("swaps", swapHeader)
 	for _, set := range []func(tuneRunner, bool) error{setBBR, setSwap} {
 		if err := set(r, true); err == nil || !strings.Contains(err.Error(), "内核不支持") || !strings.Contains(err.Error(), "OpenVZ") {
 			t.Errorf("opening on OpenVZ: %v", err)
 		}
 	}
 	bbr, swap, err = readTuneStatus(r)
-	if err != nil || bbr.On || bbr.Supported || bbr.CC != "cubic" || swap.On || swap.SizeMB != 0 {
+	if err != nil || bbr.On || bbr.Supported || bbr.CC != "cubic" || swap != (swapStatus{}) {
 		t.Fatalf("unsupported status: BBR=%+v Swap=%+v error=%v", bbr, swap, err)
 	}
 	if read("sysctl.conf") != sysctl+"\n" || read("fstab") != fstab+"\n" {

@@ -181,16 +181,17 @@ func testExeDirSafe(t *testing.T) string {
 
 func fastReconnect(t *testing.T, backoff ...time.Duration) {
 	t.Helper()
-	oldB, oldA, oldW := reconnectBackoff, autoReconnect, reconnectWaitMax
+	oldB, oldA, oldW := reconnectBackoff, autoReconnect.Load(), reconnectWaitMax
 	oldKE, oldKT := keepAliveEvery, keepAliveTimeout
 	if len(backoff) == 0 {
 		backoff = []time.Duration{20 * time.Millisecond, 40 * time.Millisecond, 80 * time.Millisecond, 160 * time.Millisecond, 320 * time.Millisecond}
 	}
 	reconnectBackoff = backoff
-	autoReconnect = true
+	autoReconnect.Store(true)
 	reconnectWaitMax = 20 * time.Second
 	t.Cleanup(func() {
-		reconnectBackoff, autoReconnect, reconnectWaitMax = oldB, oldA, oldW
+		reconnectBackoff, reconnectWaitMax = oldB, oldW
+		autoReconnect.Store(oldA)
 		keepAliveEvery, keepAliveTimeout = oldKE, oldKT
 	})
 }
@@ -366,7 +367,7 @@ func TestReconnectUsesUpdatedPassword(t *testing.T) {
 
 func TestAutoReconnectOff(t *testing.T) {
 	fastReconnect(t)
-	autoReconnect = false
+	autoReconnect.Store(false)
 	m := startMockSSH(t, "pw")
 	r := dialMock(t, m, "pw")
 	m.dropAll()

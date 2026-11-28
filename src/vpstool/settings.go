@@ -41,7 +41,8 @@ type settingsStore struct {
 var appSettings = settingsStore{path: filepath.Join(exeDir(), "设置.json")}
 
 func applySettings(s Settings) {
-	// TODO: 合并 T1 后，将 s.AutoReconnect 同步到 remote.go 的 autoReconnect。
+	autoReconnect.Store(s.AutoReconnect)
+	debugLogEnabled.Store(s.DebugLog)
 }
 
 func mergeSettings(s *Settings, data []byte) error {
@@ -104,15 +105,6 @@ func (store *settingsStore) writeLocked(s Settings) error {
 	return os.Rename(f.Name(), store.path)
 }
 
-func (a *App) settingsSession(w http.ResponseWriter) *session {
-	sess, err := a.session()
-	if err != nil {
-		fail(w, errors.New("请先登录服务器"))
-		return nil
-	}
-	return sess
-}
-
 func (a *App) registerSettingsRoutes(reg func(string, http.HandlerFunc)) {
 	applySettings(appSettings.load())
 	reg("/api/settings", a.apiSettings)
@@ -125,9 +117,6 @@ func (a *App) apiSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		w.Header().Set("Allow", "GET, POST")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if a.settingsSession(w) == nil {
 		return
 	}
 	var s Settings
