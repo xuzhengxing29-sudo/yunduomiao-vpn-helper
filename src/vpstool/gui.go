@@ -227,13 +227,14 @@ func (a *App) routes() http.Handler {
 		}
 		a.mu.Lock()
 		if a.sess != nil {
-			a.sess.close()
+			closeSession(a.sess)
 			a.sess = nil
 		}
 		a.panel = nil
 		a.mu.Unlock()
 		writeJSON(w, map[string]any{"ok": true})
 	})
+	reg("/api/conn/status", a.apiConnStatus)
 	reg("/api/license", func(w http.ResponseWriter, r *http.Request) {
 		ok, exp, reason := loadLicense()
 		writeJSON(w, map[string]any{
@@ -351,7 +352,7 @@ func (a *App) apiConnect(w http.ResponseWriter, r *http.Request) {
 
 	a.mu.Lock()
 	if a.sess != nil {
-		a.sess.close()
+		closeSession(a.sess)
 		a.sess = nil
 	}
 	a.panel = nil
@@ -392,7 +393,7 @@ func (a *App) apiConnect(w http.ResponseWriter, r *http.Request) {
 
 	info, err := Preflight(rem, req.IP)
 	if err != nil {
-		_ = rem.Client.Close()
+		_ = rem.Close()
 		if logFile != nil {
 			_ = logFile.Close()
 		}
@@ -438,6 +439,38 @@ func (a *App) session() (*session, error) {
 		return nil, errors.New("还没有连接服务器")
 	}
 	return a.sess, nil
+}
+
+// closeSession 主动结束会话：先告诉 Remote 不要再自动重连，再关闭连接和日志。
+func closeSession(s *session) {
+	if s == nil {
+		return
+	}
+	if s.remote != nil {
+		_ = s.remote.Close()
+	}
+	s.close()
+}
+
+// connStatus 返回当前连接状态（"connected"/"reconnecting"/"disconnected"）和 user@ip。
+func (a *App) connStatus() (string, string) {
+	a.mu.Lock()
+	sess := a.sess
+	a.mu.Unlock()
+	if sess == nil || sess.remote == nil {
+		return stateDisconnected.String(), ""
+	}
+	rem := sess.remote
+	return rem.State().String(), rem.User + "@" + rem.Host()
+}
+
+func (a *App) apiConnStatus(w http.ResponseWriter, r *http.Request) {
+	state, server := a.connStatus()
+	writeJSON(w, map[string]any{
+		"ok":     true,
+		"state":  state,
+		"server": server,
+	})
 }
 
 func (a *App) loadPanel() (*Panel, error) {
@@ -1515,18 +1548,67 @@ func runGUI() {
 		fatalBox("无法打开窗口", "请手动用浏览器打开：\n"+url)
 	}
 
+	iw := &idleWatch{}
 	for {
-		time.Sleep(3 * time.Second)
-		app.mu.Lock()
-		idle := time.Since(app.lastSeen)
-		app.mu.Unlock()
-		if idle > 15*time.Second && !app.running() {
+		time.Sleep(idleCheckEvery)
+		if app.idleCheck(iw, time.Now()) {
 			app.mu.Lock()
 			if app.sess != nil {
-				app.sess.close()
+				closeSession(app.sess)
 			}
 			app.mu.Unlock()
 			os.Exit(0)
 		}
 	}
+}
+
+// 空闲退出：界面多久没有任何请求（含每 5 秒一次的 ping）才认为窗口已经关了。
+// 以前是 15 秒，但窗口最小化后浏览器会把定时器降到约 1 分钟一次，
+// 电脑睡眠唤醒后又会一下子"超时"，导致程序退出、登录丢失。
+var (
+	idleExitAfter  = 10 * time.Minute
+	idleCheckEvery = 3 * time.Second
+	// 两次检查间隔超过这个值，说明电脑睡眠过（或进程被挂起），重新计时。
+	idleSleepGap = 30 * time.Second
+)
+
+type idleWatch struct {
+	lastTick time.Time
+}
+
+// check 判断是否该退出。now 为当前时间，lastSeen 为界面最后一次请求的时间，busy 表示有任务在跑。
+// 返回 exit=true 表示该退出；resetSeen=true 表示检测到睡眠/挂起，调用方应把 lastSeen 重置为 now。
+func (iw *idleWatch) check(now, lastSeen time.Time, busy bool) (exit, resetSeen bool) {
+	prev := iw.lastTick
+	iw.lastTick = now
+	if !prev.IsZero() {
+		// 同时看单调时钟和墙上时钟：任何一个显示跳了很久都当作刚睡醒。
+		gap := now.Sub(prev)
+		if wall := now.Round(0).Sub(prev.Round(0)); wall > gap {
+			gap = wall
+		}
+		if gap > idleSleepGap {
+			return false, true
+		}
+	}
+	if busy {
+		return false, false
+	}
+	return now.Sub(lastSeen) > idleExitAfter, false
+}
+
+// idleCheck 做一次空闲检查，返回是否应该退出程序。
+func (a *App) idleCheck(iw *idleWatch, now time.Time) bool {
+	a.mu.Lock()
+	seen := a.lastSeen
+	a.mu.Unlock()
+	exit, reset := iw.check(now, seen, a.running())
+	if reset {
+		a.mu.Lock()
+		if a.lastSeen.Before(now) {
+			a.lastSeen = now
+		}
+		a.mu.Unlock()
+	}
+	return exit
 }
