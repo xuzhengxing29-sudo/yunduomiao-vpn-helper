@@ -145,7 +145,7 @@ func decode(r *http.Request, dst any) error {
 }
 
 func (a *App) guard(path string, fn http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+	return withDebugLog(path, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Token") != a.token {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -168,7 +168,7 @@ func (a *App) guard(path string, fn http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 		fn(w, r)
-	}
+	})
 }
 
 func (a *App) routes() http.Handler {
@@ -179,6 +179,7 @@ func (a *App) routes() http.Handler {
 	reg := func(p string, fn http.HandlerFunc) {
 		mux.HandleFunc(p, a.guard(p, fn))
 	}
+	a.registerSettingsRoutes(reg)
 
 	reg("/api/ping", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"ok": true})

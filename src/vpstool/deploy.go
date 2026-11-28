@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
 )
@@ -89,26 +90,48 @@ echo "DISK=$(df -m / | awk 'NR==2{print $4}')"`
 }
 
 func InstallBase(r *Remote) (bool, error) {
+	return installBase(r, appSettings.load(), r.Log)
+}
+
+func installBase(r tuneRunner, settings Settings, log io.Writer) (bool, error) {
+	const basePackages = "curl socat openssl nftables fail2ban unattended-upgrades ca-certificates cron tar psmisc"
+	ready := `dpkg -s ` + basePackages + ` >/dev/null 2>&1`
+	if settings.BBR {
+		ready += ` && [ "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" = bbr ]`
+	}
 	script := `
 timedatectl set-ntp true 2>/dev/null || true
-if dpkg -s curl socat openssl nftables fail2ban unattended-upgrades ca-certificates cron tar psmisc >/dev/null 2>&1 \
-   && [ "$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null)" = bbr ]; then echo BASE_SKIP; exit 0; fi
+if ` + ready + `; then echo BASE_SKIP; exit 0; fi
 for i in 1 2 3 4 5 6; do
   if fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; then echo "等待系统自动更新结束..."; sleep 10; else break; fi
 done
 apt-get update -qq
-apt-get install -y -qq curl socat openssl nftables fail2ban unattended-upgrades ca-certificates cron tar psmisc >/dev/null
-# 开启 BBR 拥塞控制，提升网速
-if ! grep -q 'tcp_congestion_control *= *bbr' /etc/sysctl.conf; then
-  printf 'net.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\n' >> /etc/sysctl.conf
-fi
-sysctl -p >/dev/null 2>&1 || true
+apt-get install -y -qq ` + basePackages + ` >/dev/null
 echo BASE_OK`
 	out, err := r.RunStdin("", script)
 	if err != nil {
 		return false, err
 	}
-	return strings.Contains(out, "BASE_SKIP"), nil
+	baseSkipped := strings.Contains(out, "BASE_SKIP")
+	logTune := func(msg string) {
+		if log != nil {
+			_, _ = fmt.Fprintln(log, msg)
+		}
+	}
+	if !settings.BBR {
+		logTune("· BBR 加速：按设置跳过")
+	} else if !baseSkipped {
+		if err := setBBR(r, true); err != nil {
+			logTune("⚠ 开启 BBR 失败：" + err.Error())
+		}
+	}
+	if !settings.Swap {
+		logTune("· Swap 虚拟内存：按设置跳过")
+	} else if err := setSwap(r, true); err != nil {
+		logTune("⚠ 开启 Swap 失败：" + err.Error())
+	}
+	// Existing callers use the flag to say both packages and BBR were already configured.
+	return baseSkipped && settings.BBR, nil
 }
 
 func InstallXUI(r *Remote, serverIP string) error {
