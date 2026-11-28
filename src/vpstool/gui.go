@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -63,6 +64,8 @@ type App struct {
 	lastSeen     time.Time
 	sess         *session
 	panel        *Panel
+	panelSess    *session   // a.panel 属于哪个会话
+	panelLoading *panelLoad // 正在进行的面板加载（并发调用者共用）
 	job          *Job
 	healths      map[string]ExitHealth
 	healthCheck  bool
@@ -167,8 +170,48 @@ func (a *App) guard(path string, fn http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
-		fn(w, r)
+		a.safeServe(path, fn, w, r)
 	})
+}
+
+// safeServe 执行处理函数；处理函数 panic 时写崩溃日志并给前端返回中文错误，
+// 而不是让 net/http 直接断开连接（前端只会看到 "Failed to fetch"）。
+func (a *App) safeServe(path string, fn http.HandlerFunc, w http.ResponseWriter, r *http.Request) {
+	tw := &trackWriter{ResponseWriter: w}
+	defer func() {
+		rec := recover()
+		if rec == nil {
+			return
+		}
+		if rec == http.ErrAbortHandler {
+			panic(rec)
+		}
+		where := writeCrashLog(path, rec, debug.Stack())
+		if tw.wrote {
+			return
+		}
+		writeJSON(tw, map[string]any{
+			"ok":  false,
+			"err": fmt.Sprintf("程序内部出错：%s，详情已写入 %s", redactText(fmt.Sprint(rec), allKnownSecrets()), where),
+		})
+	}()
+	fn(tw, r)
+}
+
+// trackWriter 记录处理函数是否已经开始写响应。
+type trackWriter struct {
+	http.ResponseWriter
+	wrote bool
+}
+
+func (t *trackWriter) WriteHeader(code int) {
+	t.wrote = true
+	t.ResponseWriter.WriteHeader(code)
+}
+
+func (t *trackWriter) Write(b []byte) (int, error) {
+	t.wrote = true
+	return t.ResponseWriter.Write(b)
 }
 
 func (a *App) routes() http.Handler {
@@ -369,6 +412,7 @@ func (a *App) apiConnect(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(logFile, "\n===== %s =====\n", time.Now().Format("2006-01-02 15:04:05"))
 	}
 	rw := &redactWriter{w: logFile, secrets: []string{req.Password, req.KeyPass}}
+	registerSecrets(req.Password, req.KeyPass)
 
 	var tmpKey string
 	if req.KeyPEM != "" {
@@ -474,27 +518,75 @@ func (a *App) apiConnStatus(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (a *App) loadPanel() (*Panel, error) {
+// panelLoad 是一次正在进行的面板加载，同一时刻的其它调用者等它的结果。
+type panelLoad struct {
+	sess *session
+	done chan struct{}
+	p    *Panel
+	err  error
+}
+
+// loadPanelFn 真正去服务器读取面板信息（测试里会替换）。
+var loadPanelFn = func(sess *session) (*Panel, error) {
+	return LoadPanel(sess.remote, sess.info.IP)
+}
+
+// loadPanel 返回当前会话的面板。同一时刻只加载一次，并发调用者共用结果
+// （新版 3x-ui 每加载一次都可能重新生成 API 令牌，并发加载会让先拿到的令牌立刻作废）。
+func (a *App) loadPanel() (panel *Panel, err error) {
 	sess, err := a.session()
 	if err != nil {
 		return nil, err
 	}
+	if sess.info == nil {
+		return nil, errors.New("还没有读取到服务器信息，请重新连接")
+	}
 	a.mu.Lock()
-	if a.panel != nil {
+	if a.panel != nil && a.panelSess == sess {
 		p := a.panel
 		a.mu.Unlock()
 		return p, nil
 	}
+	if l := a.panelLoading; l != nil && l.sess == sess {
+		a.mu.Unlock()
+		<-l.done
+		return l.p, l.err
+	}
+	l := &panelLoad{sess: sess, done: make(chan struct{})}
+	a.panelLoading = l
 	a.mu.Unlock()
 
-	p, err := LoadPanel(sess.remote, sess.info.IP)
-	if err != nil {
-		return nil, err
+	defer func() {
+		if r := recover(); r != nil {
+			l.p, l.err = nil, fmt.Errorf("读取面板信息时程序出错：%v", r)
+		}
+		a.mu.Lock()
+		if a.panelLoading == l {
+			a.panelLoading = nil
+		}
+		if l.err == nil && l.p != nil && a.sess == sess {
+			a.panel = l.p
+			a.panelSess = sess
+		}
+		a.mu.Unlock()
+		close(l.done)
+		panel, err = l.p, l.err
+	}()
+	l.p, l.err = loadPanelFn(sess)
+	if l.err == nil && l.p == nil {
+		l.err = errors.New("读取面板信息失败")
 	}
+	return l.p, l.err
+}
+
+// setPanel 记下某个会话已经加载好的面板。
+func (a *App) setPanel(sess *session, p *Panel) {
 	a.mu.Lock()
-	a.panel = p
+	if a.sess == sess {
+		a.panel = p
+		a.panelSess = sess
+	}
 	a.mu.Unlock()
-	return p, nil
 }
 
 func (a *App) apiProbe(w http.ResponseWriter, r *http.Request) {
@@ -622,13 +714,12 @@ func (a *App) apiDeploy(w http.ResponseWriter, r *http.Request) {
 			sess.info.HasXUI = true
 		}
 
+		// 刚装好面板，重新读取一次（LoadPanel 内部和令牌刷新互斥，不会并发生成令牌）。
 		p, err := LoadPanel(sess.remote, sess.info.IP)
 		if err != nil {
 			return fmt.Errorf("面板接口无法访问，请检查 3x-ui 是否在运行（%v）", err)
 		}
-		a.mu.Lock()
-		a.panel = p
-		a.mu.Unlock()
+		a.setPanel(sess, p)
 		_, _ = p.XrayState()
 		writePanelInfo(sess.outDir, p, sess.info)
 		j.mu.Lock()

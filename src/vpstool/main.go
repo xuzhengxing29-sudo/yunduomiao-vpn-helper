@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,31 +21,6 @@ var (
 	stdinReader = bufio.NewReader(os.Stdin)
 	reUnsafeFn  = regexp.MustCompile(`[\\/:*?"<>|\s]+`)
 )
-
-type redactWriter struct {
-	w       io.Writer
-	secrets []string
-	buf     []byte
-}
-
-func (rw *redactWriter) Write(p []byte) (int, error) {
-	rw.buf = append(rw.buf, p...)
-	for {
-		idx := strings.IndexByte(string(rw.buf), '\n')
-		if idx == -1 {
-			break
-		}
-		line := string(rw.buf[:idx+1])
-		rw.buf = rw.buf[idx+1:]
-		for _, sec := range rw.secrets {
-			if sec != "" {
-				line = strings.ReplaceAll(line, sec, "***")
-			}
-		}
-		_, _ = io.WriteString(rw.w, line)
-	}
-	return len(p), nil
-}
 
 type session struct {
 	remote  *Remote
@@ -391,7 +365,7 @@ API 令牌：%s
 - 国内直连面板地址可能被墙，请先连上自己的 VPN 再打开。
 - 面板的用户名和密码可以在本软件的「安全设置」里修改。
 - 检查 IP 有没有被墙：https://www.itdog.cn/tcping/%s:443
-`, p.PublicURL, p.Username, p.Password, p.APIToken, info.IP, info.SSHPort, time.Now().Format("2006-01-02 15:04"), info.IP)
+`, p.PublicURL, p.Username, p.Password, p.Token(), info.IP, info.SSHPort, time.Now().Format("2006-01-02 15:04"), info.IP)
 	_ = os.WriteFile(filepath.Join(outDir, "面板信息.txt"), []byte(content), 0600)
 }
 
@@ -712,6 +686,10 @@ func cliMain() {
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "--cli" {
 		cliMain()
+		return
+	}
+	// 只允许开一个界面（调试模式也一样）：多开会互相作废面板 API 令牌。
+	if !ensureSingleInstance() {
 		return
 	}
 	runGUI()

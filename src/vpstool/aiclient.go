@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -207,7 +208,7 @@ func (a *App) isPanelToken(key string) bool {
 		return false
 	}
 	a.mu.Lock()
-	if a.panel != nil && a.panel.APIToken == key {
+	if a.panel != nil && a.panel.Token() == key {
 		a.mu.Unlock()
 		return true
 	}
@@ -263,8 +264,27 @@ func explainNetErr(rawURL string, err error, timeoutSec int) error {
 		return fmt.Errorf("%s 拒绝了连接。请检查 API 地址和端口有没有写错", host)
 	case strings.Contains(s, "x509"), strings.Contains(s, "certificate"), strings.Contains(s, "tls:"):
 		return fmt.Errorf("和 %s 建立安全连接失败（证书问题）。可能是 API 地址写错了；如果开着抓包软件，先关掉再试", host)
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET),
+		strings.HasSuffix(s, ": EOF"), s == "EOF", strings.Contains(s, "unexpected EOF"),
+		strings.Contains(s, "connection reset"), strings.Contains(s, "forcibly closed"):
+		return fmt.Errorf("连接被中途断开（%s）：如果开着 VPN 的 TUN/全局模式，请关掉或把 %s 设为直连后再试", host, hostOnly(host))
 	}
 	return fmt.Errorf("连不上 AI 服务（%s）：%v\n请检查 API 地址和网络", host, err)
+}
+
+// aiTransport 是 AI 请求用的连接池，代理取自环境变量。
+var aiTransport http.RoundTripper = func() http.RoundTripper {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = http.ProxyFromEnvironment
+	return t
+}()
+
+// hostOnly 去掉端口，只留域名（用于提示"把 api.deepseek.com 设为直连"）。
+func hostOnly(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return h
+	}
+	return host
 }
 
 func aiRequest(method, rawURL, apiKey string, body []byte, timeout time.Duration) (*aiResp, error) {
@@ -290,6 +310,8 @@ func aiRequest(method, rawURL, apiKey string, body []byte, timeout time.Duration
 
 	cli := &http.Client{
 		Timeout: timeout,
+		// 明确使用环境变量里的代理（HTTPS_PROXY 等）；Windows 系统代理设置不读。
+		Transport: aiTransport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {
 				return fmt.Errorf("API 地址不对：%s 一直在跳转，不是 AI 的接口地址", shortURL(rawURL))
