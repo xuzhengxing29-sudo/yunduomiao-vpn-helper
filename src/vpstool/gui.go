@@ -760,7 +760,9 @@ func (a *App) apiDeploy(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !hasDirect && req.Mode != "2" && req.Mode != "huiguo" {
-			if err := p.AddClient("VPS", flagForIP(sess.remote)+"VPS直连", "xtls-rprx-vision", inboundIDs); err == nil {
+			if err := p.AddClient("VPS", flagForIP(sess.remote)+"VPS直连", "xtls-rprx-vision", inboundIDs); err != nil {
+				j.log("✗ VPS直连：" + err.Error())
+			} else {
 				j.log("✓ VPS直连")
 			}
 		}

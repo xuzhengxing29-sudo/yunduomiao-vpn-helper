@@ -461,7 +461,9 @@ func deploy() error {
 		}
 	}
 	if !hasDirect && mode != "2" {
-		if err := p.AddClient("VPS", flagForIP(sess.remote)+"VPS直连", "xtls-rprx-vision", inboundIDs); err == nil {
+		if err := p.AddClient("VPS", flagForIP(sess.remote)+"VPS直连", "xtls-rprx-vision", inboundIDs); err != nil {
+			fmt.Printf("  ✗ VPS直连：%v\n", err)
+		} else {
 			fmt.Println("  ✓ VPS直连")
 		}
 	}

@@ -501,10 +501,18 @@ func (p *Panel) GetXray() (map[string]any, string, error) {
 	if err := okOrErr(resp, err, "读取 Xray 配置"); err != nil {
 		return nil, "", err
 	}
-	outer := asObj(resp.Obj)
-	rawCfg := getStr(outer, "xraySetting")
+	return parseXraySetting(resp.Obj)
+}
+
+// parseXraySetting 解析 /panel/api/xray/ 的 obj。
+// 旧版 3x-ui 把 xraySetting 当字符串返回，新版（3.x）直接返回 JSON 对象，两种都要认。
+func parseXraySetting(obj json.RawMessage) (map[string]any, string, error) {
+	outer := asObj(obj)
 	testURL := getStr(outer, "outboundTestUrl")
-	xray := asObj(rawCfg)
+	xray := asObj(outer["xraySetting"])
+	if len(xray) == 0 {
+		return nil, "", errors.New("读取 Xray 配置失败：面板返回的配置为空，已停止，避免覆盖服务器上的配置")
+	}
 	return xray, testURL, nil
 }
 
@@ -571,7 +579,7 @@ func (p *Panel) AddClient(email, comment, flow string, inboundIDs []int) error {
 			"limitIp":    0,
 			"totalGB":    0,
 			"expiryTime": 0,
-			"tgId":       "",
+			// 不传 tgId：旧版面板要字符串、新版（3.x）要数字，传错类型会直接拒绝创建。
 		},
 		"inboundIds": inboundIDs,
 	}
