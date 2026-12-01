@@ -95,6 +95,9 @@ func (a *App) startJob(kind string, steps []string, fn func(j *Job) error) error
 			return errors.New("上一个任务还在进行中")
 		}
 	}
+	if steps == nil {
+		steps = []string{} // 前端要求 steps 是数组，nil 会被编码成 null
+	}
 	j := &Job{
 		Kind:   kind,
 		Steps:  steps,

@@ -3662,6 +3662,8 @@ async function tick() {
   let j;
   try { j = (await api("job")).job; } catch (e) { return; }
   if (!j) return;
+  if (!Array.isArray(j.steps)) j.steps = [];
+  if (!Array.isArray(j.lines)) j.lines = [];
   const ol = $("#r-steps");
   if (ol.children.length !== j.steps.length) {
     ol.innerHTML = "";
@@ -3679,7 +3681,10 @@ async function tick() {
     else if (k === j.step && j.err) { li.className = "bad"; i.textContent = "!"; }
     else { li.className = ""; i.textContent = k + 1; }
   });
-  const pct = Math.round(100 * Math.min(j.step, j.steps.length) / j.steps.length) + "%";
+  // 没有分步骤的任务（检测、修复）按日志行数估算进度，完成时到 100%
+  const pct = (j.done ? 100 : j.steps.length
+    ? Math.round(100 * Math.min(j.step, j.steps.length) / j.steps.length)
+    : Math.min(90, 10 + j.lines.length * 20)) + "%";
   $("#r-bar").style.width = pct;
   $("#r-pct").textContent = pct;
   const log = $("#r-log");
