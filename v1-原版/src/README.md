@@ -7,10 +7,7 @@
 - 仓库根目录 `使用说明.txt`：从 `云朵喵VPN搭建助手.zip` 中原样提取的纯文本使用说明
 
 > [!NOTE]
-> **v2 说明**：v2 版本在下述还原源码的基础上开发，已安装 Go 实机编译通过，并附带单元测试（`go test ./...`，全部使用模拟服务器，不连接真实 VPS）。
-
-> [!NOTE]
-> **源码还原与验证说明（v1）**
+> **源码还原与验证说明**
 > - **前端页面与知识库（原样提取）**：`ydmkeygen/web/index.html`、`vpstool/web/index.html` 以及 `vpstool/kb/*.md` 共 25 篇文档均直接提取自可执行文件中内嵌的 `embed.FS` 原始资源。
 > - **Go 后端代码（逆向重构）**：由于原开发环境源码未保留且当前环境未安装 Go 编译器，`*.go` 与 `go.mod` 是根据 Go 1.24.7 (`GOOS=windows GOARCH=amd64`, `-trimpath`) 可执行文件中的 `pclntab`、`filetab`、Go RTTI 结构体标签、机器指令引用与前端 API 调用契约逐文件重构而成，**尚未在本地执行 `go build` 编译测试**。
 > - **静态与逻辑核验**：
@@ -53,13 +50,6 @@ src/
     ├── panelai.go               # AI 调用 3x-ui OpenAPI 检索与脱敏桥接
     ├── kb.go                    # 内嵌知识库与用户自定义笔记检索
     ├── tools.go                 # AI 工具调用分发、SSH 执行命令、改密与安全配置接口
-    ├── settings.go              # v2：设置页（设置.json）读写与 /api/settings
-    ├── tune.go                  # v2：Google BBR 加速与 1GB Swap 开关
-    ├── debuglog.go              # v2：调试日志开关
-    ├── redact.go                # v2：日志中密码、令牌自动打码
-    ├── crashlog.go              # v2：崩溃日志（输出/崩溃日志.txt）
-    ├── singleinstance_windows.go # v2：单实例，再次启动时调出已打开的窗口
-    ├── *_test.go                # v2：单元测试（模拟 SSH / 3x-ui，不连接真实服务器）
     ├── web/
     │   └── index.html           # 内嵌前端界面
     └── kb/
@@ -77,7 +67,7 @@ src/
 ```powershell
 cd src/vpstool
 go mod tidy
-go build -trimpath -ldflags="-s -w -H windowsgui" -o 云朵喵VPN搭建助手.exe .
+go build -trimpath -ldflags="-s -w" -o 云朵喵VPN搭建助手.exe .
 ```
 
 ### 2. 编译授权码生成器 (`ydmkeygen`)
