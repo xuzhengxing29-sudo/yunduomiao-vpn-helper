@@ -1,0 +1,20 @@
+# 运行时产生的个人数据：绝不能提交
+授权码.txt
+授权记录.json
+最近的服务器.json
+known_hosts.txt
+AI设置.json
+AI备忘.json
+设置.json
+调试模式.txt
+界面地址.txt
+输出/
+知识库/
+.ui/
+.ui-keygen/
+*.pem
+id_rsa*
+id_ed25519*
+
+# 编译产物（发布包统一放在根目录的 zip 里）
+src/**/*.exe
