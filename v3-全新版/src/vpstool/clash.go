@@ -289,6 +289,17 @@ type exitGroup struct {
 	Lines []lineInfo
 }
 
+func airportLandingLines(client PClient, inbounds []Inbound, serverIP string) (exitGroup, bool) {
+	china := strings.HasSuffix(client.Comment, "[CN]")
+	label := strings.TrimSpace(strings.TrimSuffix(client.Comment, "[CN]"))
+	if label == "" {
+		label = client.Email
+	}
+	label = withFlag(label)
+	lines := buildEndpointLines(client, inbounds, serverIP, label, nil)
+	return exitGroup{Label: label, Lines: lines}, china
+}
+
 func BuildClash(label string, lines []lineInfo, china bool) string {
 	return BuildClashMulti([]exitGroup{{Label: label, Lines: lines}}, china)
 }
