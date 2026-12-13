@@ -368,6 +368,26 @@ func BuildClashMulti(groups []exitGroup, china bool) string {
 	return b.String()
 }
 
+const clashHardenedDNS = `dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter: ['*.lan', '+.local', '+.msftconnecttest.com', '+.msftncsi.com', 'time.*.com', 'ntp.*.com']
+  respect-rules: true
+  default-nameserver: [1.1.1.1, 8.8.8.8]
+  proxy-server-nameserver: ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']
+  nameserver: ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']`
+
+func isReservedClashGroup(name string) bool {
+	for _, reserved := range []string{"PROXY", "DIRECT", "REJECT", "GLOBAL"} {
+		if strings.EqualFold(name, reserved) {
+			return true
+		}
+	}
+	return false
+}
+
 func hardenedRules(mode string) []string {
 	rules := []string{
 		"IP-CIDR6,::/0,REJECT,no-resolve",
@@ -378,6 +398,7 @@ func hardenedRules(mode string) []string {
 		"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
 		"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
 		"IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+		"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
 	}
 	if mode == hardenedModeCNDirect {
 		rules = append(rules, "GEOIP,CN,DIRECT")
@@ -406,8 +427,8 @@ func BuildClashHardened(label string, lines []lineInfo, mode string, china bool)
 		nameJSONs = append(nameJSONs, string(nameJSON))
 		blocks = append(blocks, li.Clash)
 	}
-	groupName := label
-	if groupName == "" || groupName == "PROXY" || groupName == "DIRECT" || groupName == "REJECT" {
+	groupName := strings.TrimSpace(label)
+	if groupName == "" || isReservedClashGroup(groupName) {
 		groupName = "自动切换"
 	}
 	groupJSON, _ := json.Marshal(groupName)
@@ -417,9 +438,8 @@ func BuildClashHardened(label string, lines []lineInfo, mode string, china bool)
 # 防泄露配置 · 分流模式：%s
 # 线路（按顺序自动切换）：%s
 #
-# 必须开启 Clash Verge 的「虚拟网卡模式」（TUN）。
-# WebRTC 防泄露依赖 TUN 接管全部 UDP，并禁用 IPv6；直连规则仍会生效。
-# DNS 使用 DoH 经代理发出，不使用运营商 DNS。
+# 必须打开 Clash Verge 的「虚拟网卡模式」（TUN）：WebRTC 防泄露靠虚拟网卡模式接管全部 UDP 流量并关闭 IPv6。
+# DNS 仅使用 DoH 并经代理发出，不使用运营商 DNS。
 # PROXY 分组不含 DIRECT；直连兜底节点仍通过落地机出口。
 mixed-port: 7890
 allow-lan: false
@@ -438,7 +458,6 @@ geox-url:
   mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"
 `)
 	}
-	dns, _, _ := strings.Cut(clashDNS, "  nameserver-policy:")
 	fmt.Fprintf(&b, `
 sniffer:
   enable: true
@@ -474,7 +493,7 @@ proxy-groups:
     lazy: false
 
 rules:
-`, dns, strings.Join(blocks, "\n"),
+`, clashHardenedDNS, strings.Join(blocks, "\n"),
 		strings.Join(append([]string{string(groupJSON)}, nameJSONs...), ", "), string(groupJSON), strings.Join(nameJSONs, ", "), testURL)
 	for _, rule := range hardenedRules(mode) {
 		b.WriteString("  - " + rule + "\n")

@@ -72,6 +72,7 @@ type cloneView struct {
 }
 
 var outputRootDir = func() string { return filepath.Join(exeDir(), "输出") }
+var cloneStorePath = func() string { return filepath.Join(exeDir(), "克隆.json") }
 
 func writePrivateFile(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -172,6 +173,14 @@ func (record cloneRecord) email() string {
 }
 
 func (record cloneRecord) valid() bool {
+	if record.Mode != "" && record.Mode != hardenedModeGlobal && record.Mode != hardenedModeCNDirect {
+		return false
+	}
+	for _, route := range record.Routes {
+		if route == "" || route == routeAll {
+			return false
+		}
+	}
 	stripped := stripFlag(record.Name)
 	return cloneIDPattern.MatchString(record.ID) && record.BaseLine != "" && record.Name != "" && len(record.Name) <= 100 &&
 		record.Name != "." && record.Name != ".." && stripped != "." && stripped != ".." &&
@@ -403,10 +412,13 @@ func addClone(panel *Panel, sess *session, record cloneRecord, base PClient, cha
 
 func (app *App) cloneHandler(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, request *http.Request) {
+		request.Body = http.MaxBytesReader(w, request.Body, 64<<10)
 		var body cloneRequest
 		if action == "usage" {
 			if request.Method != http.MethodGet && request.Method != http.MethodPost {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusMethodNotAllowed)
+				_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "err": "请使用 GET 或 POST 请求"})
 				return
 			}
 		} else if request.Method != http.MethodPost || decode(request, &body) != nil {
@@ -433,7 +445,7 @@ func (app *App) cloneHandler(action string) http.HandlerFunc {
 			fail(w, errors.New("连接已切换，请刷新后重试"))
 			return
 		}
-		result, err := runClone(panel, sess, action, body, filepath.Join(exeDir(), "克隆.json"))
+		result, err := runClone(panel, sess, action, body, cloneStorePath())
 		if err != nil {
 			fail(w, err)
 			return
@@ -889,7 +901,7 @@ func checkCloneClash(content string, lines []lineInfo, record cloneRecord) error
 	}
 	groups := config.ProxyGroups
 	if len(groups) != 2 || groups[0].Name != "PROXY" || groups[0].Type != "select" ||
-		groups[1].Type != "fallback" || groups[1].Name == "DIRECT" || !slices.Equal(groups[1].Proxies, names) ||
+		groups[1].Type != "fallback" || isReservedClashGroup(groups[1].Name) || !slices.Equal(groups[1].Proxies, names) ||
 		!slices.Equal(groups[0].Proxies, append([]string{groups[1].Name}, names...)) {
 		return bad("代理分组与所选线路不一致")
 	}
