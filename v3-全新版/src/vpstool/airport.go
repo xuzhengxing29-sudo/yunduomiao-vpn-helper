@@ -54,12 +54,57 @@ func maskAirportSource(raw string) string {
 	return parsed.Scheme + "://***/***"
 }
 
+func airportURLSecrets(raw string) ([]string, []string) {
+	if raw == "" {
+		return nil, nil
+	}
+	global := []string{raw}
+	source, err := url.Parse(raw)
+	if err != nil {
+		return nil, global
+	}
+	var local []string
+	add := func(value string, toGlobal bool) {
+		if utf8.RuneCountInString(value) < 8 {
+			return
+		}
+		local = append(local, value)
+		if toGlobal {
+			global = append(global, value)
+		}
+	}
+	add(source.Hostname(), false)
+	if source.User != nil {
+		add(source.User.Username(), true)
+		if password, ok := source.User.Password(); ok {
+			add(password, true)
+		}
+	}
+	add(source.Fragment, true)
+	for segment := range strings.SplitSeq(source.Path, "/") {
+		isEndpoint := strings.EqualFold(segment, "subscribe") || strings.EqualFold(segment, "subscription") || strings.EqualFold(segment, "subscriptions")
+		add(segment, !isEndpoint)
+	}
+	for _, values := range source.Query() {
+		for _, value := range values {
+			add(value, true)
+		}
+	}
+	return local, global
+}
+
+func registerAirportSecrets(raw string) []string {
+	local, global := airportURLSecrets(raw)
+	registerSecrets(global...)
+	return local
+}
+
 func fetchAirport(ctx context.Context, raw string) ([]map[string]any, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil || req.URL.Hostname() == "" || req.URL.User != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
 		return nil, errors.New("请填写有效的 HTTP 或 HTTPS 订阅链接")
 	}
-	registerSecrets(raw)
+	registerAirportSecrets(raw)
 	req.Header.Set("User-Agent", "clash.meta")
 	resp, err := airportHTTP.Do(req)
 	if err != nil {
@@ -69,6 +114,9 @@ func fetchAirport(ctx context.Context, raw string) ([]map[string]any, error) {
 		return nil, errors.New("无法拉取订阅，请检查网络和订阅链接")
 	}
 	defer resp.Body.Close()
+	if resp.Request != nil && resp.Request.URL != nil {
+		registerAirportSecrets(resp.Request.URL.String())
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("拉取订阅失败（HTTP %d）", resp.StatusCode)
 	}
@@ -215,8 +263,11 @@ func airportRegion(name string) string {
 
 func describeAirportNode(proxy map[string]any) airportNode {
 	name, kind := getStr(proxy, "name"), getStr(proxy, "type")
-	udp, _ := strconv.ParseBool(fmt.Sprint(proxy["udp"]))
-	return airportNode{Name: name, Type: kind, Region: airportRegion(name), UDP: udp || kind == "hysteria2" || kind == "hysteria" || kind == "tuic"}
+	udp, err := strconv.ParseBool(fmt.Sprint(proxy["udp"]))
+	if err != nil {
+		udp = kind == "hysteria2" || kind == "hysteria" || kind == "tuic"
+	}
+	return airportNode{Name: name, Type: kind, Region: airportRegion(name), UDP: udp}
 }
 
 func airportLink(line string) map[string]any {
@@ -422,22 +473,7 @@ func (record *airportRecord) populate(ctx context.Context, fileText string) erro
 		if err != nil {
 			return err
 		}
-		source, _ := url.Parse(record.URL)
-		addSecret := func(value string) {
-			if utf8.RuneCountInString(value) >= 8 {
-				secrets = append(secrets, value)
-			}
-		}
-		addSecret(source.Hostname())
-		addSecret(source.Fragment)
-		for segment := range strings.SplitSeq(source.Path, "/") {
-			addSecret(segment)
-		}
-		for _, values := range source.Query() {
-			for _, value := range values {
-				addSecret(value)
-			}
-		}
+		secrets = registerAirportSecrets(record.URL)
 	} else {
 		proxies, err = parseAirport(fileText)
 		if err != nil {
@@ -490,6 +526,11 @@ func (store *airportStore) readLocked() ([]airportRecord, error) {
 	var records []airportRecord
 	if err != nil || json.Unmarshal(plain, &records) != nil {
 		return nil, errors.New("无法解密机场.json，请使用原 Windows 账户或检查文件是否损坏")
+	}
+	for _, record := range records {
+		if record.URL != "" {
+			registerAirportSecrets(record.URL)
+		}
 	}
 	return records, nil
 }

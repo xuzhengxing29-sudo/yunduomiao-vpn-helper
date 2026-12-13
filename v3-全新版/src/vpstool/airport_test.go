@@ -239,18 +239,39 @@ func TestAirportBadSubscription(t *testing.T) {
 func TestAirportShortSecrets(t *testing.T) {
 	airportTestStore(t)
 	app := &App{}
-	secret := randHex(4)
+	short7 := "s" + randHex(3)
+	secret := "k" + randHex(3) + "x"
+	pathToken := "p" + randHex(6)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		io.WriteString(w, airportFixture)
 	}))
 	defer server.Close()
-	raw := server.URL + "/sub?token=1&password=a&secret=Japan&key=" + secret + "#02"
-	result := callAirport(t, app.apiAirportImport, map[string]string{"name": "Japan 1", "url": raw}, server.URL, "token=", secret)
-	if !result.OK || result.Airport.Name != "Japan 1" || len(result.Airport.Nodes) != 2 || result.Airport.Nodes[1].Name != "Japan-02" {
+	raw := server.URL + "/" + pathToken + "?token=1&password=a&secret=Japan&passwd=" + short7 + "&key=" + secret + "#02"
+	result := callAirport(t, app.apiAirportImport, map[string]string{"name": "Japan 1 " + short7, "url": raw}, server.URL, "token=", secret, pathToken)
+	if !result.OK || result.Airport.Name != "Japan 1 "+short7 || len(result.Airport.Nodes) != 2 || result.Airport.Nodes[1].Name != "Japan-02" {
 		t.Fatal("短参数或片段误伤了正常名称")
 	}
-	if !slices.Contains(allKnownSecrets(), raw) {
-		t.Fatal("未登记完整订阅链接")
+	shortURL := server.URL + "/sub?token=1&passwd=" + short7 + "#02"
+	if shortReply := callAirport(t, app.apiAirportImport, map[string]string{"name": "短参机场", "url": shortURL}, server.URL, "token="); !shortReply.OK {
+		t.Fatalf("短参订阅导入失败：%s", shortReply.Err)
+	}
+	known := allKnownSecrets()
+	for _, must := range []string{raw, shortURL, secret, pathToken} {
+		if !slices.Contains(known, must) {
+			t.Fatalf("未将订阅 URL 或长 token 登记到 registerSecrets: %s", must)
+		}
+	}
+	for _, absent := range []string{"1", "a", "Japan", short7, "02", "127.0.0.1"} {
+		if slices.Contains(known, absent) {
+			t.Fatalf("短敏感值或主机名不应进入全局打码词表: %s", absent)
+		}
+	}
+	sample := fmt.Sprintf("链接 %s 节点 Japan 1 (%s) 令牌 %s 路径 %s", shortURL, short7, secret, pathToken)
+	want := fmt.Sprintf("链接 *** 节点 Japan 1 (%s) 令牌 *** 路径 ***", short7)
+	for range 32 {
+		if got := redactText(sample, allKnownSecrets()); got != want {
+			t.Fatalf("全局脱敏结果不符合预期: %q != %q", got, want)
+		}
 	}
 	record := airportRecord{URL: raw, Summary: airportSummary{Name: "入口" + secret}}
 	if err := record.populate(t.Context(), ""); err != nil || record.Summary.Name != "***" {
@@ -260,17 +281,23 @@ func TestAirportShortSecrets(t *testing.T) {
 
 func TestAirportH2Hosts(t *testing.T) {
 	for _, host := range []string{"", " , ", "example.com, ,cdn.example.com"} {
-		proxy := airportLink("vless://dummy-id@example.com:443?type=h2&path=/demo&host=" + host)
-		opts := asObj(proxy["h2-opts"])
-		if opts["path"] != "/demo" {
-			t.Fatal("h2 路径丢失")
-		}
-		if !strings.Contains(host, "example.com") {
-			if _, exists := opts["host"]; exists {
-				t.Error("空主机列表不应写入 host")
+		vmessPayload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"ps":"H2","add":"example.com","port":"443","id":"dummy-id","net":"h2","path":"/demo","host":%q}`, host)))
+		for _, link := range []string{
+			"vless://dummy-id@example.com:443?type=h2&path=/demo&host=" + host,
+			"vmess://" + vmessPayload,
+		} {
+			proxy := airportLink(link)
+			opts := asObj(proxy["h2-opts"])
+			if opts["path"] != "/demo" {
+				t.Fatal("h2 路径丢失")
 			}
-		} else if hosts, ok := opts["host"].([]string); !ok || !slices.Equal(hosts, []string{"example.com", "cdn.example.com"}) {
-			t.Error("h2 主机列表应保留非空条目")
+			if !strings.Contains(host, "example.com") {
+				if _, exists := opts["host"]; exists {
+					t.Error("空主机列表不应写入 host")
+				}
+			} else if hosts, ok := opts["host"].([]string); !ok || !slices.Equal(hosts, []string{"example.com", "cdn.example.com"}) {
+				t.Error("h2 主机列表应保留非空条目")
+			}
 		}
 	}
 }
@@ -286,9 +313,21 @@ func TestAirportSourceAndRegion(t *testing.T) {
 			t.Errorf("%s: %s != %s", name, got, want)
 		}
 	}
-	for name, want := range map[string]string{"澳門 Japan": "MO", "Japan 臺灣": "TW", "🇭🇰 Japan 美國": "HK", "London Tokyo": "GB", "United-States London": "US", "UK New York": "US"} {
-		if got := airportRegion(name); got != want {
-			t.Errorf("多地区优先级错误 %s: %s != %s", name, got, want)
+	cases := []struct{ name, want string }{
+		{"澳門 Japan", "MO"},
+		{"Japan 臺灣", "TW"},
+		{"🇭🇰 Japan 美國", "HK"},
+		{"香港 澳門", "HK"},
+		{"London Tokyo", "GB"},
+		{"United-States London", "US"},
+		{"UK New York", "US"},
+		{"HKG SIN", "HK"},
+	}
+	for range 64 {
+		for _, item := range cases {
+			if got := airportRegion(item.name); got != item.want {
+				t.Fatalf("多地区优先级不稳定或错误 %s: %s != %s", item.name, got, item.want)
+			}
 		}
 	}
 }
@@ -431,6 +470,9 @@ func TestAirportOnlyHy2WithoutUDP(t *testing.T) {
 	var record airportRecord
 	if err := record.populate(t.Context(), airportFixture); err != nil {
 		t.Fatal(err)
+	}
+	if describeAirportNode(map[string]any{"name": "QUIC", "type": "hysteria2", "udp": false}).UDP {
+		t.Fatal("显式声明 udp:false 的节点不应视为支持 UDP")
 	}
 	input := airportBuildRequest{Mode: "nodes", Nodes: []string{"Japan-02"}}
 	selected, err := input.selectNodes(record.Summary.Nodes)
