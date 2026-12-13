@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 const (
@@ -97,6 +100,381 @@ func (mock *fakeRelaySSH) RunStdin(_ string, script string) (string, error) {
 }
 
 type relayPanel struct{}
+
+func TestRealityYAMLFormats(t *testing.T) {
+	for _, options := range []string{
+		"\n      public-key: test\n      short-id: '01'",
+		"\n        public-key: test\n        short-id: '01'",
+		" {public-key: test, short-id: '01'}",
+		" {public-key: test, short-id: '01', support-x25519mlkem768: false}",
+		" {public-key: test, short-id: '01', support-x25519mlkem768: true}",
+	} {
+		for _, newline := range []string{"\n", "\r\n"} {
+			text := strings.ReplaceAll("proxies:\n  - name: test\n    reality-opts:"+options+"\n    dialer-proxy: group\nrules: [DIRECT]\n", "\n", newline)
+			after := compatibleReality("test.yaml", text)
+			if strings.Contains(options, ": true") && after != text || compatibleReality("test.yaml", after) != after || strings.Contains(strings.ReplaceAll(after, newline, ""), "\n") {
+				t.Fatal("format or idempotence failure", after)
+			}
+			var expected map[string]any
+			if err := yaml.Unmarshal([]byte(text), &expected); err != nil {
+				t.Fatal(err)
+			}
+			expected["proxies"].([]any)[0].(map[string]any)["reality-opts"].(map[string]any)[keyShareOption] = true
+			want, err := yaml.Marshal(expected)
+			if err != nil || !sameClashConfig(after, string(want)) {
+				t.Fatal("invalid or changed YAML", after)
+			}
+		}
+	}
+}
+
+func TestRealityCompatRepairRollback(t *testing.T) {
+	dir := t.TempDir()
+	old := map[string]string{
+		"line.yaml":     "proxies:\r\n  - name: test\r\n    type: vless\r\n    reality-opts:\r\n      short-id: \"01\"\r\n  - name: second\r\n    reality-opts:\r\n      support-x25519mlkem768: false\r\n",
+		"line_分享链接.txt": "vless://test@203.0.113.4:443/?security=reality&sid=01#label\nhysteria2://example\n",
+		"other.txt":     "reality-opts:\n",
+	}
+	for name, text := range old {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finding := realityCompatibility(dir)
+	if finding.Fix != "reality_compat" || finding.Rollback != "" || finding.RestartsXray || finding.Status != "warn" {
+		t.Fatal(finding)
+	}
+	if err := RunFix(nil, nil, dir, finding.Fix, nil); err != nil {
+		t.Fatal(err)
+	}
+	old["second.yaml"] = "proxies: [{name: second, reality-opts: {short-id: '01'}}]\n"
+	if err := os.WriteFile(filepath.Join(dir, "second.yaml"), []byte(old["second.yaml"]), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := RunFix(nil, nil, dir, finding.Fix, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := realityCompatibility(dir)
+	if after.Status != "ok" || after.Rollback != "reality_compat_rollback" {
+		t.Fatal(after)
+	}
+	for name, text := range old {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "line.yaml" && strings.Count(string(data), "support-x25519mlkem768: true") != 2 {
+			t.Fatal("not all nodes repaired")
+		}
+		if name == "line_分享链接.txt" && (!strings.Contains(string(data), "support-x25519mlkem768=1#label") || !strings.HasSuffix(string(data), "hysteria2://example\n")) {
+			t.Fatal("bad URI repair")
+		}
+		if name == "other.txt" && string(data) != text {
+			t.Fatal("unrelated file modified")
+		}
+	}
+	if err := RunFix(nil, nil, dir, after.Rollback, nil); err != nil {
+		t.Fatal(err)
+	}
+	if restored := realityCompatibility(dir); restored.Rollback != "" || restored.Fix != "reality_compat" {
+		t.Fatalf("unexpected finding after rollback: %+v", restored)
+	}
+	for name, text := range old {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(data) != text {
+			t.Fatal("rollback mismatch")
+		}
+	}
+	if err := RunFix(nil, nil, dir, finding.Fix, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "line.yaml"), []byte("proxies:\n  - name: edited\n    reality-opts:\n      short-id: '02'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunFix(nil, nil, dir, finding.Fix, nil); err == nil {
+		t.Fatal("second repair overwrote original backup after manual edit")
+	}
+	if err := RunFix(nil, nil, dir, after.Rollback, nil); err == nil {
+		t.Fatal("overwrote a later export")
+	}
+}
+
+func TestRealityKeyShareInConfigAndLink(t *testing.T) {
+	inbounds := []Inbound{{Enable: true, Protocol: "vless", Port: 443, Stream: json.RawMessage(`{"security":"reality"}`)}}
+	for _, ports := range []*RelayPorts{nil, {TCP443: 1443}} {
+		lines := buildEndpointLines(PClient{}, inbounds, testRelayHost, "test", ports)
+		if len(lines) != 1 || !strings.Contains(lines[0].Clash, "\n      support-x25519mlkem768: true") {
+			t.Fatal("missing Reality key share in YAML")
+		}
+		link, err := url.Parse(lines[0].URI)
+		if err != nil || link.Query().Get("support-x25519mlkem768") != "1" {
+			t.Fatal("missing Reality key share in URI")
+		}
+	}
+}
+
+type relayTCPMock string
+
+func (output relayTCPMock) RunStdin(_ string, script string) (string, error) {
+	for _, needle := range []string{"ss -H -lnt", "ufw show added", "firewall-cmd --query-rich-rule", "hook forward", "/dev/tcp/"} {
+		if !strings.Contains(script, needle) {
+			return "", errors.New("missing read-only TCP check")
+		}
+	}
+	return string(output), nil
+}
+
+func tcpTestEntry() Relay {
+	return Relay{ID: "tcp-test", RelayIP: testRelayHost, RelayUser: "root", RelaySSHPort: "22", LandingIP: "203.0.113.10", Ports: RelayPorts{10443, 18443, 10443}, Name: "虚拟中转"}
+}
+
+func TestRelayTCPOnlyFailure(t *testing.T) {
+	relayTestApp(t)
+	entry := tcpTestEntry()
+	rules := relayNFT(entry.RelayIP, []Relay{entry})
+	probe := func(rules, env string) map[string]Finding {
+		findings := checkRelay(entry, relayTCPMock(rules+"\nFORWARD=1\nBOOT=yes\nUDP443=sent\nUDP8443=sent\n"+env))
+		result := map[string]Finding{}
+		for _, finding := range findings {
+			key, _, _ := strings.Cut(finding.ID, ":")
+			result[key] = finding
+		}
+		return result
+	}
+	broken := strings.Replace(rules, "tcp dport 10443 dnat to 203.0.113.10:443", "tcp dport 10443 dnat to 203.0.113.10:8443", 1)
+	broken = strings.ReplaceAll(broken, "tcp option maxseg size set rt mtu", "")
+	got := probe(broken, "TCP=yes\nBUSY=no\n")
+	for _, name := range []string{"relay_tcp_dnat", "relay_tcp_mss"} {
+		if got[name].Fix != "relay_tcp_rules:"+entry.ID || got[name].Rollback != "" {
+			t.Fatal(got)
+		}
+	}
+	if got["relay_rules"].Fix != "" || got["relay_udp"].Status != "info" || got["relay_tcp_landing"].Status != "ok" {
+		t.Fatal(got)
+	}
+	got = probe(broken, "TCP=yes\nTCPBACKUP=yes\n")
+	if got["relay_tcp_port"].Status != "info" || got["relay_tcp_dnat"].Fix != "" || got["relay_tcp_mss"].Fix != "" || got["relay_tcp_mss"].Advice == "" ||
+		got["relay_tcp_dnat"].Rollback != "relay_tcp_rollback:"+entry.ID || got["relay_tcp_mss"].Rollback != "relay_tcp_rollback:"+entry.ID {
+		t.Fatal(got)
+	}
+	noBoot := map[string]Finding{}
+	for _, finding := range checkRelay(entry, relayTCPMock(broken+"\nFORWARD=1\nBOOT=no\nUDP443=sent\nUDP8443=sent\nTCP=yes\nBUSY=no\n")) {
+		key, _, _ := strings.Cut(finding.ID, ":")
+		noBoot[key] = finding
+	}
+	for _, name := range []string{"relay_tcp_dnat", "relay_tcp_mss"} {
+		if noBoot[name].Fix != "" || noBoot[name].Rollback != "" || !strings.Contains(noBoot[name].Advice, "开机加载") {
+			t.Fatalf("expected non-autofixable reason without boot config for %s: %+v", name, noBoot[name])
+		}
+	}
+	got = probe(rules, "TCP=no\nBUSY=yes\nUFW=missing\nVPSFW=blocked\nFIREWALLD=missing\n")
+	for _, key := range []string{"relay_tcp_port", "relay_tcp_firewall", "relay_tcp_landing"} {
+		finding := got[key]
+		if finding.Status == "ok" || finding.Advice == "" || finding.Fix != "" {
+			t.Fatal(got)
+		}
+	}
+	if got["relay_tcp_dnat"].Status != "ok" || got["relay_tcp_mss"].Status != "ok" || got["relay_tcp_dnat"].Rollback != "" || got["relay_tcp_mss"].Rollback != "" {
+		t.Fatal(got)
+	}
+}
+
+func TestRelayTCPRepairScript(t *testing.T) {
+	bash := relaySimBash(t)
+	root := t.TempDir()
+	entry := tcpTestEntry()
+	other := entry
+	other.Ports = RelayPorts{11443, 19443, 11443}
+	other.LandingIP = "203.0.113.11"
+	expected := relayNFT(entry.RelayIP, []Relay{entry, other})
+	initial := strings.Replace(expected, "tcp dport 10443 dnat to 203.0.113.10:443", "tcp dport 10443 dnat to 203.0.113.10:8443", 1)
+	initial = strings.Replace(initial, "    "+strings.TrimPrefix(relayTCPRules(entry)[2], "forward ")+"\n", "", 1)
+	file := filepath.Join(root, "ydm-relay.nft")
+	if err := os.WriteFile(file, []byte(initial), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const stub = `flock(){ :; }
+ss(){ :; }
+nft(){
+  case "$1" in
+    -nn) awk '/tcp |udp / {print $0 " # handle " NR;next}1' ydm-relay.nft;;
+    -c) test -f "$3";;
+    -f) cp "$2" applied;;
+    *) exit 1;;
+  esac
+}
+`
+	for _, listeners := range []string{"ss(){ return 1; }", "ss(){ echo busy; }"} {
+		cmd := exec.Command(bash, "--noprofile", "--norc", "-s")
+		cmd.Dir = root
+		cmd.Stdin = strings.NewReader(stub + listeners + "\n" + strings.ReplaceAll(relayTCPRepairScript(entry, false), "/etc/", "./"))
+		if err := cmd.Run(); err == nil {
+			t.Fatal("unexpected repair without confirmed free port")
+		}
+		if _, err := os.Stat(filepath.Join(root, "applied")); !os.IsNotExist(err) {
+			t.Fatal("modified rules without confirmed free port")
+		}
+	}
+	for _, rollback := range []bool{false, false, true} {
+		cmd := exec.Command(bash, "--noprofile", "--norc", "-s")
+		cmd.Dir = root
+		cmd.Stdin = strings.NewReader(stub + strings.ReplaceAll(relayTCPRepairScript(entry, rollback), "/etc/", "./"))
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("script %v: %v: %s", rollback, err, out)
+		}
+		batch, err := os.ReadFile(filepath.Join(root, "applied"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, forbidden := range []string{"udp ", "11443", "flush ", "delete table", "delete chain"} {
+			if strings.Contains(string(batch), forbidden) {
+				t.Fatal("unrelated rule touched", string(batch))
+			}
+		}
+		if !strings.Contains(string(batch), "delete rule ip ydm_relay prerouting handle ") || !strings.Contains(string(batch), "insert rule ip ydm_relay prerouting fib daddr type local tcp dport 10443 dnat to ") {
+			t.Fatal("unexpected batch", string(batch))
+		}
+		got, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := expected
+		if rollback {
+			want = initial
+		}
+		lines := func(text string) []string { parts := strings.Split(text, "\n"); slices.Sort(parts); return parts }
+		if !slices.Equal(lines(string(got)), lines(want)) {
+			t.Fatalf("unexpected boot rules after rollback=%v: %s", rollback, got)
+		}
+	}
+}
+
+func TestRelayTCPYAMLRepair(t *testing.T) {
+	app, _ := relayTestApp(t)
+	entry := tcpTestEntry()
+	if err := saveRelays([]Relay{entry}); err != nil {
+		t.Fatal(err)
+	}
+	local := &doctor{outDir: app.sess.outDir, clients: []PClient{{Email: "base", Enable: true, UUID: randHex(16)}}, inbounds: []Inbound{{ID: 1, Port: 443, Enable: true, Protocol: "vless", Stream: json.RawMessage(`{"security":"reality","realitySettings":{"serverNames":["lab.test"],"shortIds":["01"]}}`)}}}
+	config := renderConfigs(local.clients, local.inbounds, entry.LandingIP, local.outDir)[0]
+	path := config.basePath + ".yaml"
+	linkPath := config.basePath + "_分享链接.txt"
+	brokenYAML := strings.Replace(config.clashYAML, "lab.test", "old.test", 1)
+	brokenLink := strings.Replace(config.uriText, "lab.test", "old.test", 1)
+	if err := os.WriteFile(path, []byte(brokenYAML), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(linkPath, []byte(brokenLink), 0600); err != nil {
+		t.Fatal(err)
+	}
+	finding := relayYAMLFinding(entry, local)
+	if finding.Fix != "relay_tcp_yaml:"+entry.ID || finding.Rollback != "" {
+		t.Fatal(finding)
+	}
+	edits, err := relayYAMLEdits(entry, local)
+	if err != nil || len(edits) != 2 {
+		t.Fatalf("expected yaml and share-link edits, got %d, %v", len(edits), err)
+	}
+	if err := applyConfigEdits(local.outDir, finding.Fix, edits); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	linkData, linkErr := os.ReadFile(linkPath)
+	after := relayYAMLFinding(entry, local)
+	if err != nil || linkErr != nil || !sameClashConfig(string(data), config.clashYAML) || string(linkData) != config.uriText || after.Status != "ok" || after.Rollback != "relay_tcp_yaml_rollback:"+entry.ID {
+		t.Fatal("bad params after repair")
+	}
+
+	// 同一文件再次修复（例如面板 SNI 再次变化）时不能覆盖首次备份，回滚必须回到最初的 old.test。
+	local.inbounds[0].Stream = json.RawMessage(`{"security":"reality","realitySettings":{"serverNames":["lab2.test"],"shortIds":["01"]}}`)
+	edits2, err := relayYAMLEdits(entry, local)
+	if err != nil || len(edits2) != 2 {
+		t.Fatalf("expected second repair edits, got %d, %v", len(edits2), err)
+	}
+	if err := applyConfigEdits(local.outDir, finding.Fix, edits2); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), "lab2.test") {
+		t.Fatal("second repair did not update YAML")
+	}
+	if err := RunFix(nil, &ServerInfo{IP: entry.LandingIP}, local.outDir, after.Rollback, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(path)
+	linkData, linkErr = os.ReadFile(linkPath)
+	if err != nil || linkErr != nil || string(data) != brokenYAML || string(linkData) != brokenLink {
+		t.Fatal("rollback did not restore original pre-first-repair files")
+	}
+	if restored := relayYAMLFinding(entry, local); restored.Rollback != "" {
+		t.Fatalf("expected empty Rollback after rollback, got %+v", restored)
+	}
+}
+
+func TestRelayRenumberedClones(t *testing.T) {
+	app, _ := relayTestApp(t)
+	entry := tcpTestEntry()
+	if err := saveRelays([]Relay{entry}); err != nil {
+		t.Fatal(err)
+	}
+	local := &doctor{outDir: app.sess.outDir, clients: []PClient{
+		{Email: "a", Comment: "同名", Enable: true, UUID: randHex(16)},
+		{Email: "b", Comment: "同名", Enable: true, UUID: randHex(16)},
+	}, inbounds: []Inbound{{ID: 1, Port: 443, Enable: true, Protocol: "vless", Stream: json.RawMessage(`{"security":"reality","realitySettings":{"serverNames":["lab.test"],"shortIds":["01"]}}`)}}}
+	configs := renderConfigs(local.clients, local.inbounds, entry.LandingIP, local.outDir)
+	for index, config := range configs {
+		for suffix, text := range map[string]string{".yaml": config.clashYAML, "_分享链接.txt": config.uriText} {
+			broken := strings.ReplaceAll(text, "10443", "1443")
+			broken = strings.Replace(broken, local.clients[index].UUID, "old-id", 1)
+			broken = strings.Replace(broken, "lab.test", "old.test", 1)
+			if err := os.WriteFile(config.basePath+suffix, []byte(broken), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	changes, err := relayYAMLEdits(entry, local)
+	if err != nil || len(changes) != 4 {
+		t.Fatalf("expected two YAML and two link edits, got %d, %v", len(changes), err)
+	}
+	for _, change := range changes {
+		for _, config := range configs {
+			if !strings.HasPrefix(change.Name, filepath.Base(config.basePath)+".") && !strings.HasPrefix(change.Name, filepath.Base(config.basePath)+"_") {
+				continue
+			}
+			if strings.HasSuffix(change.Name, ".yaml") {
+				if !sameClashConfig(change.After, strings.ReplaceAll(config.clashYAML, "Reality-10443", "Reality-1443")) {
+					t.Fatal("wrong clone or changed unrelated YAML")
+				}
+			} else if change.After != strings.ReplaceAll(config.uriText, "Reality-10443", "Reality-1443") {
+				t.Fatal("wrong share link")
+			}
+		}
+	}
+
+	// 同中转 IP 存在两个不同端口记录时，按 server + port 仅匹配并修复对应中转，不改动另一条。
+	second := entry
+	second.ID = "tcp-test-2"
+	second.Name = "虚拟中转2"
+	second.Ports = RelayPorts{12443, 19443, 12443}
+	if err := saveRelays([]Relay{entry, second}); err != nil {
+		t.Fatal(err)
+	}
+	sharedDir := t.TempDir()
+	sharedLocal := &doctor{outDir: sharedDir, clients: local.clients[:1], inbounds: local.inbounds}
+	sharedCfg := renderConfigs(sharedLocal.clients, sharedLocal.inbounds, entry.LandingIP, sharedDir)[0]
+	brokenShared := strings.ReplaceAll(sharedCfg.clashYAML, "lab.test", "old.test")
+	if err := os.WriteFile(filepath.Join(sharedDir, "自定义合并.yaml"), []byte(brokenShared), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sharedEdits, err := relayYAMLEdits(entry, sharedLocal)
+	if err != nil || len(sharedEdits) != 1 {
+		t.Fatalf("expected 1 edit for shared host relay, got %d, %v", len(sharedEdits), err)
+	}
+	if !strings.Contains(sharedEdits[0].After, "port: 10443") || strings.Count(sharedEdits[0].After, "lab.test") != 1 || strings.Count(sharedEdits[0].After, "old.test") < 1 {
+		t.Fatalf("shared host edit touched wrong relay port:\n%s", sharedEdits[0].After)
+	}
+}
 
 func (relayPanel) RunStdin(_ string, script string) (string, error) {
 	var result string
@@ -293,7 +671,7 @@ func TestRelayLifecycleAndConfig(t *testing.T) {
 		t.Fatal("not idempotent")
 	}
 	job = runRelayJob(t, app, "check", id, "")
-	if len(job.Report) != 5 || job.Report[3].Status != "info" || mock.localChecks != 3 {
+	if len(job.Report) != 10 || job.Report[3].Status != "info" || mock.localChecks != 3 {
 		t.Fatal(job.Report)
 	}
 	for _, finding := range job.Report {

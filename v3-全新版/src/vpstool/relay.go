@@ -96,7 +96,14 @@ func (relay Relay) validate() error {
 	return nil
 }
 
-func relayPath() string { return filepath.Join(exeDir(), "中转.json") }
+var relayStorePath string
+
+func relayPath() string {
+	if relayStorePath != "" {
+		return relayStorePath
+	}
+	return filepath.Join(exeDir(), "中转.json")
+}
 
 func loadRelays() ([]Relay, error) {
 	data, err := os.ReadFile(relayPath())
@@ -120,16 +127,10 @@ func saveRelays(records []Relay) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(exeDir(), ".ydm-relay-*")
-	if err == nil {
-		defer os.Remove(file.Name())
-		_, err = file.Write(data)
-		closeErr := file.Close()
-		if err == nil && closeErr == nil && os.Rename(file.Name(), relayPath()) == nil {
-			return nil
-		}
+	if writePrivateFile(relayPath(), data) != nil {
+		return errors.New("无法保存中转.json，请检查程序目录写入权限")
 	}
-	return errors.New("无法保存中转.json，请检查程序目录写入权限")
+	return nil
 }
 
 func landingRelays(records []Relay, landing, id string) []Relay {
@@ -412,13 +413,124 @@ func ensureRelayNft(conn panelRunner, probe relayProbe) error {
 	return nil
 }
 
+func relayTCPRules(entry Relay) []string {
+	port := entry.Ports.TCP443
+	match := fmt.Sprintf("ct status dnat ip daddr %s tcp dport 443 ct original proto-dst %d", entry.LandingIP, port)
+	reply := fmt.Sprintf("ct status dnat ip saddr %s tcp sport 443 ct original proto-dst %d", entry.LandingIP, port)
+	clamp := " tcp flags & (syn | rst) == syn tcp option maxseg size set rt mtu"
+	return []string{
+		fmt.Sprintf("prerouting fib daddr type local tcp dport %d dnat to %s:443", port, entry.LandingIP),
+		"postrouting " + match + " masquerade",
+		"forward " + match + clamp,
+		"forward " + reply + clamp,
+		"forward " + match + " accept",
+	}
+}
+
+func relayTCPBackup(entry Relay) string {
+	return fmt.Sprintf("/etc/ydm-relay-tcp-%s-%d.bak", entry.LandingIP, entry.Ports.TCP443)
+}
+
+func relayTCPRepairScript(entry Relay, rollback bool) string {
+	return fmt.Sprintf(`set -euo pipefail
+umask 077
+port=%d
+backup=%s
+undo=%t
+boot=/etc/ydm-relay.nft
+test -s "$boot" && test ! -L "$boot" || exit 1
+tmp=$(mktemp -d /etc/.ydm-tcp.XXXXXX)
+trap 'rm -rf -- "$tmp"' EXIT
+exec 9>/etc/.ydm-tcp.lock
+flock -n 9
+nft -nn -a list table ip ydm_relay > "$tmp/live"
+parse() {
+  awk -v port="$port" -v mode="$1" -v changes="$2" '
+  BEGIN {
+    while ((getline line < changes)>0) {
+      key=substr(line,1,index(line," ")-1); rule=substr(line,length(key)+2)
+      if(key!~/^(pre|post)routing$|^forward$/ || rule!~/ tcp (dport|sport) / || rule~/[;{}]/) exit 1
+      rules[key]=rules[key] "    " rule "\n"
+    }
+  }
+  $1=="chain" {chain=$2}
+  $1=="}" {chain=""}
+  {
+    owned=(chain=="prerouting" && index($0,"fib daddr type local tcp dport " port " dnat to ")) || ((chain=="postrouting" || chain=="forward") && /ct status dnat ip [ds]addr .* tcp [ds]port / && $0 ~ ("ct original proto-dst " port " "))
+    if(owned){
+      if(mode=="delete"){if($(NF-1)!="handle" || $NF!~/^[0-9]+$/)exit 1;print "delete rule ip ydm_relay " chain " handle " $NF}
+      if(mode=="save"){sub(/^[[:space:]]+/,"");sub(/[[:space:]]*# handle [0-9]+.*/,"");print chain " " $0}
+      next
+    }
+    if(mode=="boot") {
+      print
+      if($1=="type" && $3=="hook" && $4==chain){printf "%%s",rules[chain];seen[chain]++}
+    }
+  }
+  END{if(mode=="boot" && (seen["forward"]!=1 || seen["prerouting"]!=1 || seen["postrouting"]!=1))exit 1}
+  ' "$3"
+}
+parse save /dev/null "$tmp/live" > "$tmp/old-live"
+parse save /dev/null "$boot" > "$tmp/old-boot"
+if $undo; then
+  test -f "$backup/live" && test -f "$backup/boot"
+  cp "$backup/live" "$tmp/new-live"
+  cp "$backup/boot" "$tmp/new-boot"
+else
+  listeners=$(ss -H -lnt "sport = :$port")
+  test -z "$listeners"
+  cat > "$tmp/new-live" <<'YDM_TCP'
+%s
+YDM_TCP
+  cp "$tmp/new-live" "$tmp/new-boot"
+fi
+batch() {
+  parse delete /dev/null "$1" > "$tmp/batch"
+  awk '{rules[NR]="insert rule ip ydm_relay " $0} END{for(idx=NR;idx>0;idx--)print rules[idx]}' "$2" >> "$tmp/batch"
+  nft -c -f "$tmp/batch"
+  nft -f "$tmp/batch"
+}
+parse boot "$tmp/new-boot" "$boot" > "$tmp/next"
+nft -c -f "$tmp/next"
+if ! $undo; then
+  if ! test -d "$backup"; then
+    mkdir "$tmp/saved"
+    cp "$tmp/old-live" "$tmp/saved/live"
+    cp "$tmp/old-boot" "$tmp/saved/boot"
+    mv "$tmp/saved" "$backup"
+  fi
+fi
+batch "$tmp/live" "$tmp/new-live"
+if ! mv "$tmp/next" "$boot"; then
+  nft -nn -a list table ip ydm_relay > "$tmp/current"
+  batch "$tmp/current" "$tmp/old-live"
+  exit 1
+fi
+if $undo; then rm -f "$backup/live" "$backup/boot"; rmdir "$backup"; fi
+`, entry.Ports.TCP443, relayTCPBackup(entry), rollback, strings.Join(relayTCPRules(entry), "\n"))
+}
+
 func relayNFT(host string, records []Relay) string {
 	var prerouting, postrouting, forward strings.Builder
 	for _, record := range records {
 		if record.RelayIP != host {
 			continue
 		}
+		for _, rule := range relayTCPRules(record) {
+			chain, expression, _ := strings.Cut(rule, " ")
+			target := &forward
+			switch chain {
+			case "prerouting":
+				target = &prerouting
+			case "postrouting":
+				target = &postrouting
+			}
+			fmt.Fprintf(target, "    %s\n", expression)
+		}
 		for _, entry := range record.Ports.entries() {
+			if entry.Proto == "tcp" {
+				continue
+			}
 			dest := entry.destination(record.Ports)
 			fmt.Fprintf(&prerouting, "    fib daddr type local %s dport %d dnat to %s:%d\n", entry.Proto, entry.Port, record.LandingIP, dest)
 			match := fmt.Sprintf("ct status dnat ip daddr %s %s dport %d ct original proto-dst %d", record.LandingIP, entry.Proto, dest, entry.Port)
@@ -924,7 +1036,12 @@ func (app *App) apiRelayCheck(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	app.relayJob(w, sess, "relay_check", nil, func(job *Job) error {
-		findings, err := diagnoseRelays(sess.info.IP, req.ID, job.log)
+		local := &doctor{outDir: sess.outDir}
+		if panel, err := app.loadPanel(); err == nil {
+			local.clients, _ = panel.Clients()
+			local.inbounds, _ = panel.Inbounds()
+		}
+		findings, err := diagnoseRelays(sess.info.IP, req.ID, job.log, local)
 		if err != nil {
 			return err
 		}

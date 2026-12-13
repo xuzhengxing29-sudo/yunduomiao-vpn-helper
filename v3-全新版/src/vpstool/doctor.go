@@ -1,26 +1,34 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 type Finding struct {
-	ID     string `json:"id"`
-	Group  string `json:"group"`
-	Title  string `json:"title"`
-	Status string `json:"status"`
-	Detail string `json:"detail"`
-	Advice string `json:"advice"`
-	Fix    string `json:"fix"`
+	ID           string `json:"id"`
+	Group        string `json:"group"`
+	Title        string `json:"title"`
+	Status       string `json:"status"`
+	Detail       string `json:"detail"`
+	Advice       string `json:"advice"`
+	Fix          string `json:"fix"`
+	Rollback     string `json:"rollback,omitempty"`
+	RestartsXray bool   `json:"restartsXray,omitempty"`
 }
 
 type doctor struct {
@@ -573,6 +581,7 @@ func (d *doctor) checkExits() {
 				Title:  label + "：住宅出口连不上",
 				Status: "bad",
 				Detail: fmt.Sprintf("这条线路现在打不开任何网站。常见原因：住宅 IP 到期或流量用完；账号密码被代理商改了；代理商要求把 VPS 的 IP（%s）加进白名单。到代理商后台确认后，在「管理」里删掉这条再重新添加。", d.info.IP),
+				Advice: "住宅代理由第三方代理商提供，软件无法自动恢复；请在代理商后台核实状态或更换代理后重新添加。",
 			})
 		}
 	}
@@ -721,7 +730,296 @@ func (d *doctor) checkSecurity() {
 	}
 }
 
+const keyShareOption = "support-x25519mlkem768"
+
+func yamlField(mapping *yaml.Node, key string) *yaml.Node {
+	if mapping != nil && mapping.Kind == yaml.MappingNode {
+		for index := 0; index < len(mapping.Content); index += 2 {
+			if mapping.Content[index].Value == key {
+				return mapping.Content[index+1]
+			}
+		}
+	}
+	return nil
+}
+
+func yamlValue(mapping *yaml.Node, key string) string {
+	if field := yamlField(mapping, key); field != nil {
+		return field.Value
+	}
+	return ""
+}
+
+func cloneYAMLNode(node *yaml.Node) *yaml.Node {
+	if node == nil {
+		return nil
+	}
+	copied := *node
+	if len(node.Content) > 0 {
+		copied.Content = make([]*yaml.Node, len(node.Content))
+		for index, child := range node.Content {
+			copied.Content[index] = cloneYAMLNode(child)
+		}
+	}
+	return &copied
+}
+
+func setYAMLField(mapping *yaml.Node, key string, want *yaml.Node) bool {
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return false
+	}
+	current := yamlField(mapping, key)
+	if current == nil {
+		if want == nil {
+			return false
+		}
+		mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, cloneYAMLNode(want))
+	} else if want == nil {
+		for index := 1; index < len(mapping.Content); index += 2 {
+			if mapping.Content[index] == current {
+				mapping.Content = append(mapping.Content[:index-1], mapping.Content[index+1:]...)
+				break
+			}
+		}
+	} else {
+		if current.Kind == want.Kind && current.Tag == want.Tag && current.Value == want.Value && current.Kind == yaml.ScalarNode {
+			return false
+		}
+		copied := cloneYAMLNode(want)
+		current.Kind, current.Tag, current.Value, current.Style, current.Content = copied.Kind, copied.Tag, copied.Value, copied.Style, copied.Content
+	}
+	return true
+}
+
+func editProxyYAML(text string, edit func(*yaml.Node) bool) string {
+	var document yaml.Node
+	decoder := yaml.NewDecoder(strings.NewReader(text))
+	if decoder.Decode(&document) != nil || len(document.Content) != 1 || decoder.Decode(&yaml.Node{}) != io.EOF {
+		return text
+	}
+	proxies := yamlField(document.Content[0], "proxies")
+	if proxies == nil || proxies.Kind != yaml.SequenceNode {
+		return text
+	}
+	changed := false
+	for _, proxy := range proxies.Content {
+		if edit(proxy) {
+			changed = true
+		}
+	}
+	if !changed {
+		return text
+	}
+	var output strings.Builder
+	encoder := yaml.NewEncoder(&output)
+	encoder.SetIndent(2)
+	if encoder.Encode(&document) != nil || encoder.Close() != nil {
+		return text
+	}
+	if strings.Contains(text, "\r\n") {
+		return strings.ReplaceAll(output.String(), "\n", "\r\n")
+	}
+	return output.String()
+}
+
+func editRealityLinks(text string, edit func(*url.URL, url.Values) bool) string {
+	newline := "\n"
+	if strings.Contains(text, "\r\n") {
+		newline = "\r\n"
+	}
+	lines := strings.Split(text, newline)
+	for index, line := range lines {
+		if !strings.HasPrefix(line, "vless://") {
+			continue
+		}
+		link, err := url.Parse(line)
+		if err != nil {
+			continue
+		}
+		query := link.Query()
+		if query.Get("security") == "reality" && edit(link, query) {
+			link.RawQuery = query.Encode()
+			lines[index] = link.String()
+		}
+	}
+	return strings.Join(lines, newline)
+}
+
+func compatibleReality(name, text string) string {
+	if strings.HasSuffix(name, ".txt") {
+		return editRealityLinks(text, func(_ *url.URL, query url.Values) bool {
+			if query.Get(keyShareOption) == "1" || query.Get(keyShareOption) == "true" {
+				return false
+			}
+			query.Set(keyShareOption, "1")
+			return true
+		})
+	}
+	return editProxyYAML(text, func(proxy *yaml.Node) bool {
+		return setYAMLField(yamlField(proxy, "reality-opts"), keyShareOption, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!bool", Value: "true"})
+	})
+}
+
+func sameClashConfig(current, expected string) bool {
+	if configBody(current) == configBody(expected) {
+		return true
+	}
+	var actual, want map[string]any
+	return yaml.Unmarshal([]byte(current), &actual) == nil && yaml.Unmarshal([]byte(expected), &want) == nil && reflect.DeepEqual(actual, want)
+}
+
+type configEdit struct {
+	Name   string
+	Before string
+	After  string `json:"-"`
+	Digest [32]byte
+}
+
+func localConfigEdits(dir string, transform func(string, string) string) ([]configEdit, error) {
+	if dir == "" {
+		return nil, errors.New("未指定输出目录")
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, errors.New("无法读取输出目录")
+	}
+	var changes []configEdit
+	for _, file := range files {
+		name := file.Name()
+		if !file.Type().IsRegular() || (!strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, "_分享链接.txt")) {
+			continue
+		}
+		data, err := readOutputFile(dir, name)
+		if err != nil {
+			return nil, err
+		}
+		before := string(data)
+		if after := transform(name, before); after != before {
+			changes = append(changes, configEdit{name, before, after, sha256.Sum256([]byte(after))})
+		}
+	}
+	return changes, nil
+}
+
+func configBackup(dir, key string) string {
+	return filepath.Join(dir, fmt.Sprintf(".ydm-%x.bak", sha256.Sum256([]byte(key))))
+}
+
+func readConfigBackup(dir, key string) ([]configEdit, error) {
+	backup := configBackup(dir, key)
+	info, err := os.Lstat(backup)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if dir == "" || err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("无法访问回滚备份")
+	}
+	data, err := os.ReadFile(backup)
+	var changes []configEdit
+	if err != nil || json.Unmarshal(data, &changes) != nil || len(changes) == 0 {
+		return nil, errors.New("无法读取回滚备份")
+	}
+	for _, change := range changes {
+		if filepath.Base(change.Name) != change.Name || (!strings.HasSuffix(change.Name, ".yaml") && !strings.HasSuffix(change.Name, "_分享链接.txt")) {
+			return nil, errors.New("备份文件名无效")
+		}
+	}
+	return changes, nil
+}
+
+func applyConfigEdits(dir, key string, changes []configEdit) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	saved, err := readConfigBackup(dir, key)
+	if err != nil {
+		return err
+	}
+	index := make(map[string]int, len(saved))
+	for position, change := range saved {
+		index[change.Name] = position
+	}
+	for _, change := range changes {
+		if position, exists := index[change.Name]; exists {
+			if change.Before != saved[position].Before && sha256.Sum256([]byte(change.Before)) != saved[position].Digest {
+				return errors.New("上次修复后配置又被修改，请先处理已有备份")
+			}
+			saved[position].Digest = change.Digest
+		} else {
+			saved = append(saved, change)
+		}
+	}
+	data, err := json.Marshal(saved)
+	if err != nil {
+		return err
+	}
+	if err := writePrivateFile(configBackup(dir, key), data); err != nil {
+		return errors.New("无法备份配置，未执行修复")
+	}
+	for _, change := range changes {
+		current, err := readOutputFile(dir, change.Name)
+		if err != nil || string(current) != change.Before || writePrivateFile(filepath.Join(dir, change.Name), []byte(change.After)) != nil {
+			return errors.New("配置已变更或写入失败，已保留修复前备份，请检查后回滚")
+		}
+	}
+	return nil
+}
+
+func undoConfigEdits(dir, key string) error {
+	changes, err := readConfigBackup(dir, key)
+	if err != nil {
+		return err
+	}
+	if len(changes) == 0 {
+		return errors.New("没有可用的回滚备份")
+	}
+	for _, change := range changes {
+		current, err := readOutputFile(dir, change.Name)
+		if err != nil || (string(current) != change.Before && sha256.Sum256(current) != change.Digest) {
+			return errors.New("修复后配置又被修改或移除，已停止回滚以免覆盖新配置")
+		}
+	}
+	for _, change := range changes {
+		if err := writePrivateFile(filepath.Join(dir, change.Name), []byte(change.Before)); err != nil {
+			return errors.New("恢复文件失败，请检查目录写入权限后重试")
+		}
+	}
+	return os.Remove(configBackup(dir, key))
+}
+
+func realityCompatibility(dir string) Finding {
+	finding := Finding{ID: "reality_compat", Group: "配置文件", Title: "Clash / mihomo 的 Reality 兼容性", Status: "ok", Detail: "未发现缺少混合密钥交换参数的旧配置。"}
+	changes, err := localConfigEdits(dir, compatibleReality)
+	if err != nil {
+		finding.Status, finding.Detail, finding.Advice = "warn", err.Error(), "无法读取输出目录中的配置文件，暂不能自动修复，请检查目录是否存在及读取权限。"
+	} else if len(changes) > 0 {
+		finding.Status = "warn"
+		finding.Detail = fmt.Sprintf("%d 个配置或分享链接缺少混合密钥交换参数，Clash/mihomo 客户端可能连不上新版 Reality，Hy2 不受影响。", len(changes))
+		finding.Fix = "reality_compat"
+		finding.Advice = "先备份，再更新本机配置及分享链接；不重启 Xray。修复后请将新配置重新导入 Clash，并更新已分享的链接。"
+	}
+	if saved, err := readConfigBackup(dir, "reality_compat"); err != nil {
+		finding.Status, finding.Fix, finding.Advice = "warn", "", err.Error()+"，请先检查原备份，避免覆盖。"
+	} else if len(saved) != 0 {
+		if finding.Fix == "" {
+			finding.Advice = "已备份旧配置，可回滚。请把更新后的配置重新导入 Clash。"
+		}
+		finding.Rollback = "reality_compat_rollback"
+	}
+	return finding
+}
+
+func configBody(text string) string {
+	if strings.HasPrefix(text, "# 生成时间：") {
+		_, text, _ = strings.Cut(text, "\n")
+	}
+	return text
+}
+
 func (d *doctor) checkLocal() {
+	if d.outDir != "" {
+		d.findings = append(d.findings, realityCompatibility(d.outDir))
+	}
 	if d.env["T443"] == "yes" {
 		addr := d.info.IP + ":443"
 		if strings.Contains(d.info.IP, ":") {
@@ -757,7 +1055,7 @@ func (d *doctor) checkLocal() {
 				continue
 			}
 			b, err := os.ReadFile(cf.basePath + ".yaml")
-			if err != nil || string(b) != cf.clashYAML {
+			if err != nil || (!sameClashConfig(string(b), cf.clashYAML) && compatibleReality(".yaml", string(b)) == string(b)) {
 				outdated = append(outdated, filepath.Base(cf.basePath+".yaml"))
 			}
 		}
@@ -797,8 +1095,12 @@ func relayFinding(entry Relay, key, title, status, detail string) Finding {
 }
 
 func relayRulesPresent(entry Relay, output string) bool {
+	return relayPortsPresent(entry, output, entry.Ports.entries())
+}
+
+func relayPortsPresent(entry Relay, output string, ports []RelayPort) bool {
 	lines := strings.Split(output, "\n")
-	for _, port := range entry.Ports.entries() {
+	for _, port := range ports {
 		target := port.destination(entry.Ports)
 		dnat := fmt.Sprintf("%s dport %d dnat to %s:%d", port.Proto, port.Port, entry.LandingIP, target)
 		match := fmt.Sprintf("ip daddr %s %s dport %d ", entry.LandingIP, port.Proto, target)
@@ -808,7 +1110,7 @@ func relayRulesPresent(entry Relay, output string) bool {
 			if strings.HasSuffix(line, dnat) {
 				translated = true
 			}
-			if strings.Contains(line, match) && strings.Contains(line, "ct status dnat") {
+			if strings.Contains(line, match) && strings.Contains(line, "ct status dnat") && strings.Contains(line, fmt.Sprintf("ct original proto-dst %d ", port.Port)) {
 				masked = masked || strings.HasSuffix(line, " masquerade")
 				allowed = allowed || strings.HasSuffix(line, " accept")
 			}
@@ -822,6 +1124,10 @@ func relayRulesPresent(entry Relay, output string) bool {
 
 // relayIPTPresent 检查 FORWARD 默认拒绝（如 Docker）时，这条线路的 iptables 放行规则是否齐全。
 func relayIPTPresent(entry Relay, output string) bool {
+	return relayIPTPortsPresent(entry, output, entry.Ports.entries())
+}
+
+func relayIPTPortsPresent(entry Relay, output string, ports []RelayPort) bool {
 	has := func(tokens ...string) bool {
 		for _, line := range strings.Split(output, "\n") {
 			line = strings.TrimSpace(line) + " "
@@ -835,7 +1141,7 @@ func relayIPTPresent(entry Relay, output string) bool {
 		}
 		return false
 	}
-	for _, port := range entry.Ports.entries() {
+	for _, port := range ports {
 		target := port.destination(entry.Ports)
 		landing := entry.LandingIP + "/32"
 		if !has("-d "+landing, "-p "+port.Proto, fmt.Sprintf("--dport %d", target), fmt.Sprintf("--ctorigdstport %d", port.Port)) ||
@@ -846,7 +1152,91 @@ func relayIPTPresent(entry Relay, output string) bool {
 	return true
 }
 
+func relayTCPProbe(entry Relay) string {
+	return fmt.Sprintf(`export LC_ALL=C
+port=%d
+dest=%s
+if listeners=$(ss -H -lnt "sport = :$port" 2>/dev/null); then
+  if test -n "$listeners"; then echo BUSY=yes; else echo BUSY=no; fi
+fi
+backup=%s
+if test -f "$backup/live" && test -f "$backup/boot"; then echo TCPBACKUP=yes; fi
+if ufw status 2>/dev/null | grep -q '^Status: active'; then
+  if ! ufw show added | grep -F 'ufw route allow ' | grep -F "to $dest port 443" | grep -q 'proto tcp'; then echo UFW=missing; fi
+fi
+if systemctl is-active --quiet firewalld; then
+  rule="rule family=ipv4 priority=-15041 forward-port port=$port protocol=tcp to-port=443 to-addr=$dest"
+  if ! firewall-cmd --query-rich-rule="$rule" >/dev/null 2>&1; then echo FIREWALLD=missing; fi
+fi
+nft -nn list table inet vpsfw 2>/dev/null | awk -v dest="$dest" '
+  $1=="chain" {forward=0; blocked=0; allow=0}
+  /hook forward / {forward=1}
+  forward && /policy drop|[[:space:]](drop|reject)$/ {blocked=1}
+  forward && /tcp dport 443 .*accept/ && index($0,"ip daddr " dest " ") {allow=1}
+  forward && $1=="}" && blocked && !allow {print "VPSFW=blocked"}
+' || true
+`, entry.Ports.TCP443, entry.LandingIP, relayTCPBackup(entry))
+}
+
+func relayTCPFindings(entry Relay, env map[string]string, out string) []Finding {
+	busy := relayFinding(entry, "tcp_port", "TCP 入口端口", "ok", fmt.Sprintf("端口 %d 没有本机监听冲突", entry.Ports.TCP443))
+	if env["BUSY"] == "yes" {
+		busy.Status, busy.Detail, busy.Advice = "warn", "中转机有进程监听该 TCP 入口，DNAT 可能截走其流量。", fmt.Sprintf("为避免误停中转机上的未知服务，不能自动处理。请在中转机执行 ss -lntp 'sport = :%d' 确认进程；在中转设置中改用空闲的 TCP 入口并在云安全组放行新端口。", entry.Ports.TCP443)
+	} else if env["BUSY"] != "no" {
+		busy.Status, busy.Detail, busy.Advice = "info", "无法读取 ss 监听状态", fmt.Sprintf("未确认端口监听情况，不能自动处理。请在中转机执行 ss -lntp 'sport = :%d' 检查监听；确认 iproute2 可用后重新体检。", entry.Ports.TCP443)
+	}
+	firewall := relayFinding(entry, "tcp_firewall", "TCP 转发防火墙", "ok", "未发现已知的 FORWARD 放行缺口；DNAT 后不走 INPUT。")
+	var missing []string
+	if env["IPT"] == "need" && !relayIPTPortsPresent(entry, out, entry.Ports.entries()[:1]) {
+		missing = append(missing, "iptables / Docker")
+	}
+	for _, name := range []string{"UFW", "FIREWALLD", "VPSFW"} {
+		if env[name] != "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		firewall.Status, firewall.Detail, firewall.Advice = "warn", strings.Join(missing, "、")+" 未找到匹配的转发放行规则，可能存在其他策略。", fmt.Sprintf("为避免改动中转机上的其他防火墙规则，不能自动修改外部防火墙。请在中转机按所用防火墙检查 ufw show added、firewall-cmd --list-all、nft list table inet vpsfw 或 iptables -S FORWARD。按需在对应 FORWARD 策略放行 DNAT 到 %s 的 TCP 443 和已建立连接回程；只改 INPUT 无效。", entry.LandingIP)
+	}
+	rules := relayFinding(entry, "tcp_dnat", "TCP 端口映射", "ok", fmt.Sprintf("TCP %d → 落地 TCP 443，转发及地址转换规则齐全", entry.Ports.TCP443))
+	if !relayPortsPresent(entry, out, entry.Ports.entries()[:1]) {
+		rules.Status, rules.Detail = "bad", "TCP DNAT 目标或端口不符，或缺少对应的 masquerade / forward 规则。"
+	}
+	mss := relayFinding(entry, "tcp_mss", "TCP MSS 钳制", "ok", "已按路径 MTU 限制双向握手 MSS。")
+	outbound, inbound := false, false
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, fmt.Sprintf("ct original proto-dst %d ", entry.Ports.TCP443)) && strings.Contains(line, "tcp option maxseg size set rt mtu") {
+			outbound = outbound || strings.Contains(line, "ip daddr "+entry.LandingIP+" tcp dport 443 ")
+			inbound = inbound || strings.Contains(line, "ip saddr "+entry.LandingIP+" tcp sport 443 ")
+		}
+	}
+	if !outbound || !inbound {
+		mss.Status, mss.Detail = "warn", "缺少双向 TCP MSS 钳制；路径 MTU 较小时可能卡顿，不是 Reality 认证错误的原因。"
+	}
+	for _, finding := range []*Finding{&rules, &mss} {
+		if finding.Status != "ok" && env["BOOT"] == "yes" && env["BUSY"] == "no" {
+			finding.Fix = "relay_tcp_rules:" + entry.ID
+			finding.Advice = "只备份并重写 ydm_relay 中本入口 TCP 规则，不重启服务，不修改 UDP。"
+		} else if finding.Status != "ok" {
+			if env["BOOT"] != "yes" {
+				finding.Advice = "缺少开机加载配置，无法安全定向修复。请先检查 ydm-relay.service 和 /etc/ydm-relay.nft。"
+			} else {
+				finding.Advice = "未确认 TCP 入口空闲，已禁用自动修复。" + busy.Advice
+			}
+		}
+		if env["TCPBACKUP"] == "yes" {
+			finding.Rollback = "relay_tcp_rollback:" + entry.ID
+		}
+	}
+	return []Finding{busy, firewall, rules, mss}
+}
+
 func checkRelay(entry Relay, conn panelRunner) []Finding {
+	if entry.validate() != nil {
+		invalid := relayFinding(entry, "tcp_port", "TCP 入口端口", "bad", "中转记录无效")
+		invalid.Advice = "中转记录中的地址或端口无效，不能自动修复，请删除该中转记录后重新添加。"
+		return []Finding{invalid}
+	}
 	script := fmt.Sprintf(`nft -nn list table ip ydm_relay 2>/dev/null || true
 echo "FORWARD=$(sysctl -n net.ipv4.ip_forward)"
 if systemctl is-enabled --quiet ydm-relay.service && test -s /etc/ydm-relay.nft; then echo BOOT=yes; fi
@@ -858,42 +1248,193 @@ if timeout 5 bash -c 'exec 3<>/dev/tcp/%[1]s/443' 2>/dev/null; then echo TCP=yes
 for port in 443 8443; do
   if timeout 2 bash -c 'printf "\0" > /dev/udp/%[1]s/'"$port" 2>/dev/null; then echo "UDP$port=sent"; fi
 done
-true`, entry.LandingIP, relayIPTTag)
+true`, entry.LandingIP, relayIPTTag) + "\n" + relayTCPProbe(entry)
 	out, err := conn.RunStdin("", script)
 	var findings []Finding
 	if err != nil {
-		findings = append(findings, relayFinding(entry, "ssh", "远程检查", "warn", "无法读取中转机状态，请检查 SSH 连接和权限"))
+		sshFinding := relayFinding(entry, "ssh", "远程检查", "warn", "无法读取中转机状态，请检查 SSH 连接和权限")
+		sshFinding.Advice = "无法通过 SSH 读取中转机状态，不能自动修复；请确认中转机在线、凭据有效且具备 root 或免密 sudo 权限。"
+		findings = append(findings, sshFinding)
 	} else {
 		env := parseEnvFile(out)
-		rulesOK := env["BOOT"] == "yes" && relayRulesPresent(entry, out)
-		rules := relayFinding(entry, "rules", "转发规则", "ok", "三条入口规则和开机加载均已配置")
+		rulesOK := env["BOOT"] == "yes" && relayPortsPresent(entry, out, entry.Ports.entries()[1:])
+		rules := relayFinding(entry, "rules", "UDP 和开机加载", "ok", "两条 UDP 入口规则和开机加载均已配置")
 		if !rulesOK {
 			rules.Status, rules.Detail, rules.Fix = "bad", "转发规则或开机加载缺失", "relay_rules:"+entry.ID
-		} else if env["IPT"] == "need" && !relayIPTPresent(entry, out) {
+		} else if env["IPT"] == "need" && !relayIPTPortsPresent(entry, out, entry.Ports.entries()[1:]) {
 			rules.Status, rules.Detail, rules.Fix = "bad", "中转机 iptables 的 FORWARD 默认拒绝转发（常见于装了 Docker），中转放行规则缺失", "relay_rules:"+entry.ID
 		}
 		forward := relayFinding(entry, "forward", "IPv4 转发", "ok", "已开启")
 		if env["FORWARD"] != "1" {
 			forward.Status, forward.Detail, forward.Fix = "bad", "未开启 IPv4 转发", "relay_rules:"+entry.ID
 		}
-		tcp := relayFinding(entry, "tcp", "中转到落地 TCP 443", "ok", "连接成功")
+		tcp := relayFinding(entry, "tcp_landing", "中转到落地 TCP 443", "ok", "连接成功")
 		if env["TCP"] != "yes" {
 			tcp.Status, tcp.Detail = "bad", "连接失败，请检查落地机监听端口和安全组"
+			tcp.Advice = fmt.Sprintf("通常由落地机未监听或云安全组阻断导致，无法在中转机侧自动修复。请在落地机执行 ss -lntp 'sport = :443' 检查监听，在落地机防火墙和云控制台安全组入站规则中允许中转机源地址访问 TCP 443；在中转机用 nc -vz -w 5 %s 443 复测。", entry.LandingIP)
 		}
 		udp := relayFinding(entry, "udp", "中转到落地 UDP 443 / 8443", "info", "探测包已发送，无法据此确认 UDP 可达，请用客户端实测")
 		if env["UDP443"] != "sent" || env["UDP8443"] != "sent" {
 			udp.Detail = "未完成 UDP 探测，请用客户端实测"
 		}
 		findings = append(findings, rules, forward, tcp, udp)
+		findings = append(findings, relayTCPFindings(entry, env, out)...)
 	}
-	local := relayFinding(entry, "local", fmt.Sprintf("本机到中转 TCP %d", entry.Ports.TCP443), "ok", "连接成功")
+	local := relayFinding(entry, "tcp_local", fmt.Sprintf("本机到中转 TCP %d", entry.Ports.TCP443), "ok", "连接成功")
 	if !relayLocalTCP(entry.RelayIP, entry.Ports.TCP443) {
 		local.Status, local.Detail = "warn", "连接失败，请检查中转机安全组是否已放行入口端口"
+		local.Advice = fmt.Sprintf("可能由中转机云安全组未放行或本地网络阻断导致，软件无法自动修改云安全组。请在中转机云控制台放行 TCP %d 后重试。", entry.Ports.TCP443)
 	}
 	return append(findings, local)
 }
 
-func diagnoseRelays(landing, id string, log func(string)) ([]Finding, error) {
+type relayRealityTarget struct {
+	proxy *yaml.Node
+	link  *url.URL
+}
+
+func (target relayRealityTarget) repairProxy(proxy *yaml.Node) bool {
+	changed := false
+	for _, key := range []string{"port", "uuid", "network", "tls", "flow", "servername", "client-fingerprint"} {
+		if setYAMLField(proxy, key, yamlField(target.proxy, key)) {
+			changed = true
+		}
+	}
+	options, wanted := yamlField(proxy, "reality-opts"), yamlField(target.proxy, "reality-opts")
+	if options == nil || options.Kind != yaml.MappingNode {
+		if setYAMLField(proxy, "reality-opts", wanted) {
+			changed = true
+		}
+		return changed
+	}
+	for _, key := range []string{"public-key", "short-id"} {
+		if setYAMLField(options, key, yamlField(wanted, key)) {
+			changed = true
+		}
+	}
+	if changed {
+		setYAMLField(options, keyShareOption, yamlField(wanted, keyShareOption))
+	}
+	return changed
+}
+
+func (target relayRealityTarget) repairLink(link *url.URL, query url.Values) bool {
+	changed := link.Host != target.link.Host || link.User.String() != target.link.User.String()
+	link.Host, link.User = target.link.Host, target.link.User
+	wanted := target.link.Query()
+	for _, key := range []string{"encryption", "type", "sni", "fp", "pbk", "sid", "flow"} {
+		if !reflect.DeepEqual(query[key], wanted[key]) {
+			changed = true
+			if wanted.Has(key) {
+				query.Set(key, wanted.Get(key))
+			} else {
+				query.Del(key)
+			}
+		}
+	}
+	if changed {
+		query.Set(keyShareOption, "1")
+	}
+	return changed
+}
+
+func relayYAMLEdits(entry Relay, local *doctor) ([]configEdit, error) {
+	if local == nil || len(local.clients) == 0 || len(local.inbounds) == 0 {
+		return nil, errors.New("未读取到落地机入站或客户端")
+	}
+	relays, err := loadRelays()
+	if err != nil {
+		return nil, err
+	}
+	sharedHost := false
+	for _, other := range landingRelays(relays, entry.LandingIP, "") {
+		if other.ID != entry.ID && other.RelayIP == entry.RelayIP {
+			sharedHost = true
+		}
+	}
+	byFile := map[string]relayRealityTarget{}
+	byUUID := map[string]relayRealityTarget{}
+	for _, client := range local.clients {
+		if !client.Enable || client.VlessUUID() == "" {
+			continue
+		}
+		label := strings.TrimSpace(strings.TrimSuffix(client.Comment, "[CN]"))
+		if label == "" {
+			label = client.Email
+		}
+		base := sanitize(stripFlag(withFlag(label))) + "_" + sanitize(client.Email)
+		for _, line := range buildEndpointLines(client, local.inbounds, entry.RelayIP, label, &entry.Ports) {
+			if !strings.HasPrefix(line.URI, "vless://") {
+				continue
+			}
+			var document yaml.Node
+			link, err := url.Parse(line.URI)
+			if err != nil || yaml.Unmarshal([]byte(line.Clash), &document) != nil || len(document.Content) != 1 || len(document.Content[0].Content) != 1 {
+				return nil, errors.New("无法生成用于核对的 Reality 参数")
+			}
+			target := relayRealityTarget{document.Content[0].Content[0], link}
+			byFile[base+".yaml"], byFile[base+"_分享链接.txt"] = target, target
+			byUUID[client.VlessUUID()] = target
+		}
+	}
+	if len(byUUID) == 0 {
+		return nil, errors.New("未找到启用的 Reality 对应线路")
+	}
+	matched := false
+	lookup := func(name, server, port, uuid string) (relayRealityTarget, bool) {
+		if server != entry.RelayIP || (sharedHost && port != strconv.Itoa(entry.Ports.TCP443)) {
+			return relayRealityTarget{}, false
+		}
+		target, ok := byFile[name]
+		if !ok {
+			target, ok = byUUID[uuid]
+		}
+		matched = matched || ok
+		return target, ok
+	}
+	changes, err := localConfigEdits(local.outDir, func(name, text string) string {
+		if strings.HasSuffix(name, ".txt") {
+			return editRealityLinks(text, func(link *url.URL, query url.Values) bool {
+				target, ok := lookup(name, link.Hostname(), link.Port(), link.User.Username())
+				return ok && target.repairLink(link, query)
+			})
+		}
+		return editProxyYAML(text, func(proxy *yaml.Node) bool {
+			if yamlValue(proxy, "type") != "vless" {
+				return false
+			}
+			target, ok := lookup(name, yamlValue(proxy, "server"), yamlValue(proxy, "port"), yamlValue(proxy, "uuid"))
+			return ok && target.repairProxy(proxy)
+		})
+	})
+	if err == nil && !matched {
+		return nil, errors.New("没有可与落地机核对的已导出中转节点，请先导出配置")
+	}
+	return changes, err
+}
+
+func relayYAMLFinding(entry Relay, local *doctor) Finding {
+	finding := relayFinding(entry, "tcp_yaml", "Reality 参数", "ok", "已匹配的中转 Reality 节点与落地机一致。")
+	changes, err := relayYAMLEdits(entry, local)
+	if err != nil {
+		finding.Status, finding.Detail = "info", err.Error()
+		finding.Advice = "缺少可供核对的落地机配置或本地导出文件，暂不能自动修复，请先连接落地机并重新导出配置。"
+	} else if len(changes) > 0 {
+		finding.Status, finding.Detail = "warn", "本机中转节点与面板生成的 Reality 参数不一致。"
+		finding.Fix = "relay_tcp_yaml:" + entry.ID
+		finding.Advice = "备份并更新对应的中转节点和分享链接；不重启 Xray。请重新导入 Clash，并更新已分享的链接。"
+	}
+	if local != nil {
+		if saved, err := readConfigBackup(local.outDir, "relay_tcp_yaml:"+entry.ID); err != nil {
+			finding.Status, finding.Fix, finding.Advice = "warn", "", err.Error()+"，请先检查原备份，避免覆盖。"
+		} else if len(saved) != 0 {
+			finding.Rollback = "relay_tcp_yaml_rollback:" + entry.ID
+		}
+	}
+	return finding
+}
+
+func diagnoseRelays(landing, id string, log func(string), local *doctor) ([]Finding, error) {
 	records, err := loadRelays()
 	if err != nil {
 		return nil, err
@@ -913,15 +1454,63 @@ func diagnoseRelays(landing, id string, log func(string)) ([]Finding, error) {
 			if errors.Is(err, errRelayMissingLogin) {
 				status, detail = "info", "记住中转机的登录后才能检查"
 			}
-			findings = append(findings, relayFinding(entry, "login", "中转机登录", status, detail))
+			loginFinding := relayFinding(entry, "login", "中转机登录", status, detail)
+			loginFinding.Advice = "未连接到中转机，不能自动检查和修复中转规则；请在中转设置中重新输入凭据并勾选记住登录。"
+			findings = append(findings, loginFinding)
 			continue
 		}
 		func() {
 			defer conn.Close()
 			findings = append(findings, checkRelay(entry, conn)...)
 		}()
+		findings = append(findings, relayYAMLFinding(entry, local))
 	}
 	return findings, nil
+}
+
+func fixRelayTCP(remote *Remote, landing, dir, kind, id string) error {
+	records, err := loadRelays()
+	if err != nil {
+		return err
+	}
+	selected := landingRelays(records, landing, id)
+	if id == "" || len(selected) != 1 {
+		return errors.New("当前落地机没有这条中转线路")
+	}
+	entry := selected[0]
+	switch kind {
+	case "relay_tcp_yaml_rollback":
+		return undoConfigEdits(dir, "relay_tcp_yaml:"+id)
+	case "relay_tcp_yaml":
+		panel, err := LoadPanel(remote, landing)
+		if err != nil {
+			return err
+		}
+		local := &doctor{outDir: dir}
+		if local.clients, err = panel.Clients(); err != nil {
+			return err
+		}
+		if local.inbounds, err = panel.Inbounds(); err != nil {
+			return err
+		}
+		changes, err := relayYAMLEdits(entry, local)
+		if err != nil {
+			return err
+		}
+		return applyConfigEdits(dir, kind+":"+id, changes)
+	case "relay_tcp_rules", "relay_tcp_rollback":
+		conn, err := entry.connectSaved()
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if _, err := conn.RunStdin("", relayTCPRepairScript(entry, kind == "relay_tcp_rollback")); err != nil {
+			return errors.New("TCP 规则操作失败，请检查端口占用、备份、权限及 nftables 状态")
+		}
+		return nil
+	default:
+		return errors.New("未知的中转 TCP 修复项")
+	}
 }
 
 func fixRelayRules(landing, id string) error {
@@ -976,8 +1565,8 @@ func Diagnose(r *Remote, info *ServerInfo, outDir string, log func(string)) ([]F
 		log("检查你电脑上的连接和配置文件…")
 	}
 	d.checkLocal()
-	if findings, err := diagnoseRelays(info.IP, "", log); err != nil {
-		d.findings = append(d.findings, Finding{ID: "relay_config", Group: "中转线路", Title: "读取中转记录", Status: "warn", Detail: err.Error()})
+	if findings, err := diagnoseRelays(info.IP, "", log, d); err != nil {
+		d.findings = append(d.findings, Finding{ID: "relay_config", Group: "中转线路", Title: "读取中转记录", Status: "warn", Detail: err.Error(), Advice: "中转配置文件损坏或无法读取，不能自动修复，请检查中转.json 的权限与格式。"})
 	} else {
 		d.findings = append(d.findings, findings...)
 	}
@@ -1013,15 +1602,33 @@ func Diagnose(r *Remote, info *ServerInfo, outDir string, log func(string)) ([]F
 			warnCount++
 		}
 	}
+	for index := range d.findings {
+		finding := &d.findings[index]
+		finding.RestartsXray = fixNeedsRestart[finding.Fix] || finding.Fix == "restart" || finding.Fix == "xui"
+		if finding.RestartsXray {
+			finding.Advice += " 修复会重启 Xray，Hy2 会断开几秒后自动重连。"
+		}
+	}
 	summary := fmt.Sprintf("检测完成：%d 个问题，%d 个建议。", badCount, warnCount)
 	return d.findings, summary, nil
 }
 
 func RunFix(r *Remote, info *ServerInfo, outDir string, fix string, log func(string)) error {
+	if kind, id, ok := strings.Cut(fix, ":"); ok && strings.HasPrefix(kind, "relay_tcp_") {
+		return fixRelayTCP(r, info.IP, outDir, kind, id)
+	}
 	if id, ok := strings.CutPrefix(fix, "relay_rules:"); ok {
 		return fixRelayRules(info.IP, id)
 	}
 	switch fix {
+	case "reality_compat":
+		changes, err := localConfigEdits(outDir, compatibleReality)
+		if err != nil {
+			return err
+		}
+		return applyConfigEdits(outDir, fix, changes)
+	case "reality_compat_rollback":
+		return undoConfigEdits(outDir, "reality_compat")
 	case "bbr":
 		_, err := runTuneScript(r, doctorEnableBBRScript)
 		return err

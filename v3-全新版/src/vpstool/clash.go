@@ -256,7 +256,7 @@ func buildEndpointLines(c PClient, inbounds []Inbound, serverIP, label string, p
 			fpJSON, _ := json.Marshal(fp)
 			pbkJSON, _ := json.Marshal(pbk)
 			sidJSON, _ := json.Marshal(sid)
-			fmt.Fprintf(&yb, "    servername: %s\n    client-fingerprint: %s\n    reality-opts:\n      public-key: %s\n      short-id: %s",
+			fmt.Fprintf(&yb, "    servername: %s\n    client-fingerprint: %s\n    reality-opts:\n      public-key: %s\n      short-id: %s\n      support-x25519mlkem768: true",
 				string(sniJSON), string(fpJSON), string(pbkJSON), string(sidJSON))
 
 			q := url.Values{}
@@ -267,6 +267,7 @@ func buildEndpointLines(c PClient, inbounds []Inbound, serverIP, label string, p
 			q.Set("fp", fp)
 			q.Set("pbk", pbk)
 			q.Set("sid", sid)
+			q.Set("support-x25519mlkem768", "1")
 			if c.Flow != "" {
 				q.Set("flow", c.Flow)
 			}
@@ -286,6 +287,17 @@ func buildEndpointLines(c PClient, inbounds []Inbound, serverIP, label string, p
 type exitGroup struct {
 	Label string
 	Lines []lineInfo
+}
+
+func airportLandingLines(client PClient, inbounds []Inbound, serverIP string) (exitGroup, bool) {
+	china := strings.HasSuffix(client.Comment, "[CN]")
+	label := strings.TrimSpace(strings.TrimSuffix(client.Comment, "[CN]"))
+	if label == "" {
+		label = client.Email
+	}
+	label = withFlag(label)
+	lines := buildEndpointLines(client, inbounds, serverIP, label, nil)
+	return exitGroup{Label: label, Lines: lines}, china
 }
 
 func BuildClash(label string, lines []lineInfo, china bool) string {

@@ -15,7 +15,7 @@ import (
 	"golang.org/x/term"
 )
 
-const version = "2.8"
+const version = "3.1"
 
 var (
 	stdinReader = bufio.NewReader(os.Stdin)
