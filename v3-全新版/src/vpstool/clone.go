@@ -96,6 +96,12 @@ func readOutputFile(root, path string) ([]byte, error) {
 		return nil, denied
 	}
 	defer dir.Close()
+	for current := rel; current != "."; current = filepath.Dir(current) {
+		part, err := dir.Lstat(current)
+		if err != nil || part.Mode()&os.ModeSymlink != 0 {
+			return nil, denied
+		}
+	}
 	file, err := dir.Open(rel)
 	if err != nil {
 		return nil, denied

@@ -209,12 +209,14 @@ func TestReadOutputFile(t *testing.T) {
 			t.Fatal("read forbidden file")
 		}
 	}
-	if err := os.Symlink(outside, filepath.Join(root, "link.yaml")); err == nil {
-		if _, err := readOutputFile(root, "link.yaml"); err == nil {
-			t.Fatal("followed escaping symlink")
+	for link, target := range map[string]string{"link.yaml": outside, "alias.txt": "面板信息.txt", "alias.yaml": "other.json"} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Log("symlink unavailable", err)
+			continue
 		}
-	} else {
-		t.Log("symlink unavailable", err)
+		if _, err := readOutputFile(root, link); err == nil {
+			t.Fatal("followed symlink", link)
+		}
 	}
 	recorder := httptest.NewRecorder()
 	(&App{}).apiFileRead(recorder, httptest.NewRequest(http.MethodPost, "/api/file/read", strings.NewReader(`{"path":"../bad.yaml"}`)))
