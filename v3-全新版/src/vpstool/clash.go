@@ -367,3 +367,136 @@ func BuildClashMulti(groups []exitGroup, china bool) string {
 	_ = utf8.RuneCountInString
 	return b.String()
 }
+
+const clashHardenedDNS = `dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter: ['*.lan', '+.local', '+.msftconnecttest.com', '+.msftncsi.com', 'time.*.com', 'ntp.*.com']
+  respect-rules: true
+  default-nameserver: [1.1.1.1, 8.8.8.8]
+  proxy-server-nameserver: ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']
+  nameserver: ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']`
+
+func isReservedClashGroup(name string) bool {
+	for _, reserved := range []string{"PROXY", "DIRECT", "REJECT", "GLOBAL"} {
+		if strings.EqualFold(name, reserved) {
+			return true
+		}
+	}
+	return false
+}
+
+func hardenedRules(mode string) []string {
+	rules := []string{
+		"IP-CIDR6,::/0,REJECT,no-resolve",
+		"DOMAIN-SUFFIX,lan,DIRECT",
+		"DOMAIN-SUFFIX,local,DIRECT",
+		"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+		"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+		"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+		"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+		"IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+		"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+	}
+	if mode == hardenedModeCNDirect {
+		rules = append(rules, "GEOIP,CN,DIRECT")
+	}
+	return append(rules, "MATCH,PROXY")
+}
+
+// BuildClashHardened 生成写死防泄露规则的配置：只含 lines 里的线路，PROXY 分组里没有 DIRECT，
+// 虚拟网卡接管全部流量，DNS 只用经代理发出的 DoH，关闭 IPv6。不影响 BuildClash/BuildClashMulti。
+func BuildClashHardened(label string, lines []lineInfo, mode string, china bool) string {
+	if mode != hardenedModeCNDirect {
+		mode = hardenedModeGlobal
+	}
+	testURL := "https://www.gstatic.com/generate_204"
+	if china {
+		testURL = "https://www.baidu.com"
+	}
+	modeDesc := "全局（除局域网外全部走代理）"
+	if mode == hardenedModeCNDirect {
+		modeDesc = "国内直连（中国 IP 直连，其余走代理）"
+	}
+	var names, nameJSONs, blocks []string
+	for _, li := range lines {
+		names = append(names, li.Name)
+		nameJSON, _ := json.Marshal(li.Name)
+		nameJSONs = append(nameJSONs, string(nameJSON))
+		blocks = append(blocks, li.Clash)
+	}
+	groupName := strings.TrimSpace(label)
+	if groupName == "" || isReservedClashGroup(groupName) {
+		groupName = "自动切换"
+	}
+	groupJSON, _ := json.Marshal(groupName)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, `# 生成时间：%s
+# 防泄露配置 · 分流模式：%s
+# 线路（按顺序自动切换）：%s
+#
+# 必须打开 Clash Verge 的「虚拟网卡模式」（TUN）：WebRTC 防泄露靠虚拟网卡模式接管全部 UDP 流量并关闭 IPv6。
+# DNS 仅使用 DoH 并经代理发出，不使用运营商 DNS。
+# PROXY 分组不含 DIRECT；直连兜底节点仍通过落地机出口。
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: false
+unified-delay: true
+tcp-concurrent: true
+find-process-mode: "off"
+`, time.Now().Format("2006-01-02 15:04"), modeDesc, strings.Join(names, " → "))
+	if mode == hardenedModeCNDirect {
+		b.WriteString(`geodata-mode: true
+geox-url:
+  geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
+  geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
+  mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"
+`)
+	}
+	fmt.Fprintf(&b, `
+sniffer:
+  enable: true
+  sniff:
+    HTTP: {ports: [80, 8080-8880], override-destination: true}
+    TLS: {ports: [443, 8443]}
+    QUIC: {ports: [443, 8443]}
+
+tun:
+  enable: true
+  stack: mixed
+  auto-route: true
+  strict-route: true
+  auto-detect-interface: true
+  dns-hijack: ["any:53", "tcp://any:53"]
+
+%s
+
+proxies:
+%s
+
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [%s]
+  - name: %s
+    type: fallback
+    proxies: [%s]
+    url: %s
+    interval: 120
+    timeout: 3000
+    max-failed-times: 2
+    lazy: false
+
+rules:
+`, clashHardenedDNS, strings.Join(blocks, "\n"),
+		strings.Join(append([]string{string(groupJSON)}, nameJSONs...), ", "), string(groupJSON), strings.Join(nameJSONs, ", "), testURL)
+	for _, rule := range hardenedRules(mode) {
+		b.WriteString("  - " + rule + "\n")
+	}
+	return b.String()
+}
