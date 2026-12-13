@@ -1,13 +1,5 @@
 package main
 
-import (
-	"encoding/json"
-	"errors"
-	"net/http"
-	"os"
-	"path/filepath"
-	"slices"
-)
 
 // usageClone 是 /api/relay/usage 里一份配置（克隆客户端）的流量。
 type usageClone struct {
@@ -20,7 +12,6 @@ type usageClone struct {
 	Enable      bool     `json:"enable"`
 	Missing     bool     `json:"missing"`
 	Shared      bool     `json:"shared"`
-	RouteLabels []string `json:"routeLabels"`
 }
 
 // usageMachine 是一台机子（某台中转、直连落地机，或旧克隆的「全部线路」）下的配置和合计。
@@ -70,7 +61,7 @@ func buildRelayUsage(records []cloneRecord, clients map[string]PClient, relays [
 	for _, record := range records {
 		client := clients[record.Email]
 		item := usageClone{ID: record.ID, Name: record.Name, TotalGB: record.TotalGB, ExpiryTime: record.ExpiryTime,
-			Missing: client.Email == "", RouteLabels: record.routeLabels(relays)}
+			Missing: client.Email == ""}
 		if client.Email != "" {
 			item.Up, item.Down, item.Enable = client.Up, client.Down, client.Enable
 			item.TotalGB, item.ExpiryTime = client.TotalGB, client.ExpiryTime
@@ -82,11 +73,7 @@ func buildRelayUsage(records []cloneRecord, clients map[string]PClient, relays [
 		routes := uniqueRoutes(record.Routes)
 		item.Shared = len(routes) > 1
 		for _, route := range routes {
-			machine, ok := index[route]
-			if !ok {
-				machine = ensure(route, routeLabel(route, relays), "")
-			}
-			machine.add(item)
+			ensure(route, "中转（已删除）", "").add(item)
 		}
 	}
 	if len(legacy) > 0 {
@@ -100,83 +87,4 @@ func buildRelayUsage(records []cloneRecord, clients map[string]PClient, relays [
 		result = append(result, *machine)
 	}
 	return result
-}
-
-func uniqueRoutes(routes []string) []string {
-	unique := make([]string, 0, len(routes))
-	for _, route := range routes {
-		if !slices.Contains(unique, route) {
-			unique = append(unique, route)
-		}
-	}
-	return unique
-}
-
-// loadCloneRecords 读取 克隆.json 里当前落地机的记录（文件不存在时为空）。
-func loadCloneRecords(path, landing string) ([]cloneRecord, error) {
-	all := map[string][]cloneRecord{}
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil || json.Unmarshal(data, &all) != nil || all == nil {
-		return nil, errors.New("无法读取克隆.json，已停止操作")
-	}
-	records := all[landing]
-	for _, record := range records {
-		if !record.valid() {
-			return nil, errors.New("克隆记录无效，已停止操作")
-		}
-	}
-	return records, nil
-}
-
-// relayUsage 从面板实时读取流量，按机子分组。只读，不修改面板和任何文件。
-func relayUsage(panel *Panel, sess *session, path string) (map[string]any, error) {
-	records, err := loadCloneRecords(path, sess.info.IP)
-	if err != nil {
-		return nil, err
-	}
-	relays, err := loadRelays()
-	if err != nil {
-		return nil, err
-	}
-	clients, err := cloneClients(panel)
-	if err != nil {
-		return nil, err
-	}
-	return map[string]any{"ok": true, "machines": buildRelayUsage(records, clients, relays, sess.info.IP)}, nil
-}
-
-func (app *App) apiRelayUsage(w http.ResponseWriter, request *http.Request) {
-	if request.Method != http.MethodPost {
-		fail(w, errors.New("请使用 POST 请求"))
-		return
-	}
-	cloneMu.Lock()
-	defer cloneMu.Unlock()
-	if app.running() {
-		fail(w, errors.New("当前有任务正在执行，请稍候"))
-		return
-	}
-	sess, err := app.session()
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	panel, err := app.loadPanel()
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	if current, _ := app.session(); current != sess {
-		fail(w, errors.New("连接已切换，请刷新后重试"))
-		return
-	}
-	result, err := relayUsage(panel, sess, filepath.Join(exeDir(), "克隆.json"))
-	if err != nil {
-		fail(w, err)
-		return
-	}
-	writeJSON(w, result)
 }
