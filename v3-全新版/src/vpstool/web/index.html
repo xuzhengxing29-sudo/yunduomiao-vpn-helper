@@ -2453,6 +2453,531 @@ body.ai-on .stats{grid-template-columns:repeat(2, 1fr)}
 .relay-card.confirming{
   border-color:var(--bad-border);
 }
+.relay-card.is-selected{
+  border-color:var(--accent);
+  background:linear-gradient(135deg, var(--accent-soft) 0%, var(--surface) 44%);
+  box-shadow:0 0 0 1px var(--accent), var(--shadow-sm);
+}
+.relay-pick-wrap{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  height:42px;
+  padding-right:2px;
+  cursor:pointer;
+  flex:none;
+}
+.relay-pick{
+  width:18px;
+  height:18px;
+  margin:0;
+  accent-color:var(--accent);
+  cursor:pointer;
+  flex:none;
+}
+
+/* 中转卡片流量区 & 其他分组 */
+.relay-usage{
+  margin-top:12px;
+  padding-top:12px;
+  border-top:1px solid var(--divider);
+}
+.ru-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  margin-bottom:8px;
+  font-size:12.5px;
+  font-weight:650;
+  color:var(--text-2);
+}
+.ru-head-l{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+}
+.ru-head-l svg{width:14px;height:14px;color:var(--accent);flex:none}
+.ru-empty{
+  font-size:12.5px;
+  color:var(--text-3);
+  padding:8px 11px;
+  border-radius:var(--radius-sm);
+  background:var(--surface-2);
+  border:1px dashed var(--border);
+}
+.ru-list{
+  display:flex;
+  flex-direction:column;
+  gap:7px;
+}
+.ru-item{
+  padding:9px 12px;
+  border-radius:var(--radius-sm);
+  background:var(--surface-2);
+  border:1px solid var(--border);
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+}
+.ru-item.is-missing{
+  border-color:var(--warn-border);
+  background:var(--warn-bg);
+}
+.ru-item.is-disabled{
+  opacity:.82;
+}
+.ru-item-top{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.ru-item-title{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+  min-width:0;
+}
+.ru-item-title b{
+  font-size:13px;
+  font-weight:650;
+  color:var(--text);
+  word-break:break-word;
+}
+.ru-item-title .tag{margin-left:0}
+.ru-exp{
+  font-size:11.5px;
+  font-weight:600;
+  color:var(--text-3);
+  white-space:nowrap;
+}
+.ru-exp.ok{color:var(--ok)}
+.ru-exp.warn{color:var(--warn)}
+.ru-exp.bad{color:var(--bad)}
+.ru-item-usage{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  font-size:12px;
+  color:var(--text-2);
+  font-variant-numeric:tabular-nums;
+}
+.ru-item-usage b{
+  color:var(--text);
+  font-weight:650;
+}
+.ru-item-usage b.is-warn{color:var(--warn)}
+.ru-item-usage b.is-bad{color:var(--bad)}
+.ru-item-sub{
+  font-size:11.5px;
+  color:var(--text-3);
+}
+.ru-meter{
+  height:5px;
+  border-radius:999px;
+  background:var(--surface-hover);
+  overflow:hidden;
+  border:1px solid var(--border);
+}
+.ru-meter i{
+  display:block;
+  height:100%;
+  width:0;
+  border-radius:999px;
+  background:var(--accent-grad);
+  transition:width .4s ease;
+}
+.ru-meter i.warm{background:linear-gradient(90deg, #F59E0B, #D97706)}
+.ru-meter i.hot{background:linear-gradient(90deg, #EF4444, #DC2626)}
+.ru-meter.unlimited{
+  background:repeating-linear-gradient(45deg, var(--surface-hover), var(--surface-hover) 5px, var(--surface-2) 5px, var(--surface-2) 10px);
+}
+.ru-meter.unlimited i{
+  width:100%;
+  background:linear-gradient(90deg, var(--accent-soft-2), transparent);
+}
+.ru-summary{
+  margin-top:8px;
+  padding:8px 12px;
+  border-radius:var(--radius-sm);
+  background:var(--surface-2);
+  border:1px solid var(--divider);
+  display:flex;
+  flex-direction:column;
+  gap:5px;
+  font-size:12.5px;
+  font-variant-numeric:tabular-nums;
+}
+.ru-summary-row{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  color:var(--text-2);
+}
+.ru-summary-row strong{
+  color:var(--text);
+  font-weight:700;
+}
+.ru-summary-row.is-shared{
+  padding-top:5px;
+  border-top:1px dashed var(--divider);
+  color:var(--warn);
+}
+.ru-summary-row.is-shared strong{
+  color:var(--warn);
+}
+.ru-summary-detail{
+  font-size:11.5px;
+  color:var(--text-3);
+}
+
+/* 中转页：一键生成配置面板 */
+.relay-gen-panel{
+  border-color:var(--accent-border);
+  background:linear-gradient(180deg, var(--accent-soft) 0%, var(--surface) 76px);
+}
+.rg-picked-box{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+  padding:10px 13px;
+  border-radius:var(--radius-sm);
+  background:var(--surface-2);
+  border:1px solid var(--border);
+  margin-bottom:12px;
+}
+.rg-picked-lbl{
+  font-size:12.5px;
+  font-weight:650;
+  color:var(--text-2);
+  white-space:nowrap;
+}
+.rg-picked-empty{
+  font-size:12.5px;
+  color:var(--text-3);
+}
+.rg-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:3px 9px;
+  border-radius:999px;
+  background:var(--accent-soft);
+  border:1px solid var(--accent-border);
+  color:var(--accent);
+  font-size:12px;
+  font-weight:600;
+}
+.rg-chip button{
+  border:0;
+  background:none;
+  color:inherit;
+  cursor:pointer;
+  padding:0 1px;
+  font-size:13px;
+  line-height:1;
+  opacity:.75;
+}
+.rg-chip button:hover{opacity:1}
+.rg-notice{
+  display:flex;
+  align-items:flex-start;
+  gap:8px;
+  padding:9px 12px;
+  border-radius:var(--radius-sm);
+  background:var(--warn-bg);
+  border:1px solid var(--warn-border);
+  color:var(--warn);
+  font-size:12.5px;
+  line-height:1.55;
+  font-weight:500;
+  margin-bottom:12px;
+}
+.rg-notice svg{
+  width:15px;
+  height:15px;
+  flex:none;
+  margin-top:2px;
+}
+.rg-opts{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:12px;
+  margin-top:12px;
+  padding:12px 14px;
+  border-radius:var(--radius-sm);
+  background:var(--surface-2);
+  border:1px solid var(--border);
+}
+.rg-opt-item{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  min-width:0;
+}
+.rg-opt-info{min-width:0;flex:1}
+.rg-opt-info b{
+  display:block;
+  font-size:13px;
+  font-weight:650;
+  color:var(--text);
+}
+.rg-opt-info small{
+  display:block;
+  font-size:12px;
+  color:var(--text-3);
+  margin-top:2px;
+  line-height:1.45;
+}
+.rg-opt-mode{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  min-width:0;
+}
+.rg-opt-mode .seg{margin:0}
+.rg-hardened{
+  margin-top:12px;
+  padding:11px 14px;
+  border-radius:var(--radius-sm);
+  background:var(--ok-bg);
+  border:1px solid var(--ok-border);
+}
+.rg-hardened-top{
+  display:flex;
+  align-items:center;
+  gap:7px;
+  flex-wrap:wrap;
+}
+.rg-hardened-top svg{
+  width:16px;
+  height:16px;
+  color:var(--ok);
+  flex:none;
+}
+.rg-hardened-top b{
+  font-size:13px;
+  font-weight:700;
+  color:var(--ok);
+}
+.rg-hardened-top .tag{margin-left:0}
+.rg-hardened-tip{
+  margin:6px 0 0;
+  font-size:12px;
+  color:var(--text-2);
+  line-height:1.5;
+}
+.rg-hardened-tip strong{color:var(--text)}
+.rg-result{
+  margin-top:14px;
+  padding-top:14px;
+  border-top:1px solid var(--divider);
+}
+.rg-result-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+  margin-bottom:9px;
+}
+.rg-result-head b{
+  font-size:13.5px;
+  font-weight:700;
+  color:var(--ok);
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+}
+.rg-result-head b svg{width:15px;height:15px}
+
+/* 其他流量分组（直连 / 未指定旧克隆） */
+.relay-other-sec{
+  margin-top:4px;
+}
+.relay-other-grid{
+  display:grid;
+  grid-template-columns:1fr;
+  gap:11px;
+}
+.relay-other-card{
+  background:var(--surface);
+  border:1px solid var(--border);
+  border-radius:var(--radius);
+  padding:15px 18px;
+  box-shadow:var(--card-hi), var(--shadow-sm);
+}
+.relay-other-top{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+}
+.relay-other-id{
+  display:flex;
+  align-items:center;
+  gap:11px;
+  min-width:0;
+}
+.relay-other-ico{
+  width:38px;
+  height:38px;
+  border-radius:10px;
+  border:1px solid var(--border);
+  background:var(--surface-2);
+  color:var(--accent);
+  display:grid;
+  place-items:center;
+  flex:none;
+}
+.relay-other-ico svg{width:18px;height:18px}
+.relay-other-title b{
+  display:block;
+  font-size:14.5px;
+  font-weight:700;
+  color:var(--text);
+}
+.relay-other-title small{
+  display:block;
+  font-size:12px;
+  color:var(--text-3);
+  margin-top:1px;
+}
+
+/* 克隆页：路线多选 & 按机子分组 */
+.cl-routes-box{
+  margin-top:13px;
+}
+.cl-routes-lbl{
+  display:flex;
+  align-items:baseline;
+  gap:7px;
+  flex-wrap:wrap;
+  font-size:13px;
+  font-weight:600;
+  color:var(--text);
+  margin-bottom:7px;
+}
+.cl-routes-lbl em{
+  font-style:normal;
+  font-weight:400;
+  font-size:12px;
+  color:var(--text-3);
+}
+.route-pick-list{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.route-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:6px 12px;
+  border-radius:999px;
+  border:1px solid var(--border-strong);
+  background:var(--surface-2);
+  color:var(--text-2);
+  font-size:12.5px;
+  font-weight:500;
+  cursor:pointer;
+  transition:border-color .15s ease, background .15s ease, color .15s ease, box-shadow .15s ease;
+}
+.route-pill:hover{
+  border-color:var(--accent-border);
+  color:var(--text);
+  background:var(--surface);
+}
+.route-pill.on{
+  border-color:var(--accent);
+  background:var(--accent-soft);
+  color:var(--accent);
+  font-weight:600;
+  box-shadow:0 0 0 1px var(--accent);
+}
+.route-pill input{
+  width:14px;
+  height:14px;
+  margin:0;
+  accent-color:var(--accent);
+  cursor:pointer;
+}
+.clone-list-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  margin:6px 2px 11px;
+}
+.clone-list-bar .seg{margin:0}
+.clone-group{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  margin-bottom:6px;
+}
+.clone-group-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  padding:9px 14px;
+  border-radius:var(--radius-sm);
+  background:var(--surface-2);
+  border:1px solid var(--border);
+}
+.clone-group-l{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+  min-width:0;
+}
+.clone-group-flag{
+  font-size:16px;
+  line-height:1;
+}
+.clone-group-name{
+  font-size:13.5px;
+  font-weight:700;
+  color:var(--text);
+}
+.clone-group-l .tag{margin-left:0}
+.clone-group-r{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  flex-wrap:wrap;
+  font-size:12px;
+  color:var(--text-2);
+  font-variant-numeric:tabular-nums;
+}
+.clone-group-r strong{color:var(--text)}
+.clone-group-shared{color:var(--warn);font-weight:600}
+.clone-routes-row{
+  margin-top:6px;
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex-wrap:wrap;
+}
+.clone-routes-row .tag{margin-left:0}
 .relay-card-top{
   display:flex;
   align-items:flex-start;
@@ -3656,6 +4181,7 @@ label.f > span.port-field-ok,
 @media (max-width:780px){
   .bigs,.choices,.feat,.facts,
   .relay-recent-grid,.relay-env-grid,.relay-form-2col,.relay-port-grid,
+  .rg-opts,
   .ap-import-grid,
   body.ai-on .bigs,body.ai-on .choices,body.ai-on .feat,body.ai-on .facts{grid-template-columns:1fr}
   .clone-form-grid{grid-template-columns:repeat(2, minmax(0, 1fr))}
@@ -3708,6 +4234,13 @@ label.f > span.port-field-ok,
   .relay-card{padding:13px 14px}
   .relay-card-top{flex-direction:column;align-items:stretch}
   .relay-card-acts{justify-content:flex-end;margin-top:2px}
+  .relay-pick-wrap{height:38px}
+  .rg-opts{padding:10px 11px}
+  .rg-opt-mode{flex-direction:column;align-items:flex-start}
+  .relay-other-card{padding:13px 14px}
+  .ru-item{padding:8px 10px}
+  .ru-summary{padding:8px 10px}
+  .clone-group-head{padding:8px 11px}
   .relay-topo{padding:11px 12px}
   .relay-guide{padding:24px 16px 22px}
   .relay-del-bar{padding:10px 12px}
@@ -4123,6 +4656,111 @@ label.f > span.port-field-ok,
 
           <div id="relay-guide" hidden></div>
           <div class="relay-list" id="relay-list"></div>
+
+          <!-- 一键生成配置面板 -->
+          <div class="panel relay-gen-panel" id="relay-gen-panel" hidden>
+            <div class="panel-head" style="margin-bottom:12px">
+              <h2 class="panel-title">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 4 7v6c0 5 3.4 7.8 8 9 4.6-1.2 8-4 8-9V7l-8-4Z"/><path d="m9 12 2 2 4-4"/></svg>
+                <span>一键生成配置</span>
+              </h2>
+              <div class="actions" style="margin:0">
+                <button class="btn ghost sm" type="button" id="rg-sel-all">全选中转</button>
+                <button class="btn ghost sm" type="button" id="rg-sel-clear">清空</button>
+              </div>
+            </div>
+
+            <div class="rg-picked-box" id="rg-picked"></div>
+
+            <div class="rg-notice" id="rg-multi-warn" role="note" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+              <span>多台合在一份配置里，只能看到这份配置的总流量；想分开看请每台单独生成。</span>
+            </div>
+
+            <div class="clone-form-grid">
+              <label class="f">
+                <span>基础线路</span>
+                <select class="in" id="rg-base"></select>
+              </label>
+              <label class="f">
+                <span>配置名称</span>
+                <input class="in" id="rg-name" placeholder="例如 香港专线-自用" autocomplete="off">
+              </label>
+              <label class="f">
+                <span>流量上限 (GB)<em>0=不限</em></span>
+                <input class="in" id="rg-gb" value="0" inputmode="decimal" placeholder="0">
+              </label>
+              <label class="f">
+                <span>有效天数<em>0=不限期</em></span>
+                <input class="in" id="rg-days" value="0" inputmode="numeric" placeholder="0">
+              </label>
+            </div>
+
+            <div class="rg-opts">
+              <div class="rg-opt-item">
+                <div class="rg-opt-info">
+                  <b>附带直连备用</b>
+                  <small>国内直连落地机通常不通，建议保持关闭</small>
+                </div>
+                <label class="toggle"><input type="checkbox" id="rg-fallback" aria-label="附带直连备用"></label>
+              </div>
+              <div class="rg-opt-mode">
+                <div class="rg-opt-info">
+                  <b>分流模式</b>
+                  <small>控制国内外流量路由方式</small>
+                </div>
+                <div class="seg" id="rg-mode">
+                  <button type="button" class="on" data-v="global">全部走代理</button>
+                  <button type="button" data-v="cn-direct">国内直连</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="rg-notice" id="rg-cn-warn" role="alert" style="margin-top:10px;margin-bottom:0" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              <span>国内直连模式下，访问国内网站会看到你的真实 IP。</span>
+            </div>
+
+            <div class="rg-hardened" role="note">
+              <div class="rg-hardened-top">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7v6c0 5 3.4 7.8 8 9 4.6-1.2 8-4 8-9V7l-8-4Z"/><path d="m9 12 2 2 4-4"/></svg>
+                <b>防泄露固定开启</b>
+                <span class="tag good">DNS 防泄露</span>
+                <span class="tag good">WebRTC 防泄露</span>
+                <span class="tag good">禁用 IPv6</span>
+              </div>
+              <p class="rg-hardened-tip"><strong>使用要求：</strong>必须在 Clash Verge 开启虚拟网卡模式，否则防泄露规则无法完全生效。</p>
+            </div>
+
+            <div class="actions" style="margin-top:14px">
+              <button class="btn" id="rg-create">一键生成配置</button>
+              <button class="btn ghost" data-open>打开输出文件夹</button>
+            </div>
+            <div class="err" id="rg-err"></div>
+
+            <div class="rg-result" id="rg-result" hidden>
+              <div class="rg-result-head">
+                <b>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+                  <span id="rg-result-title">配置已生成</span>
+                </b>
+                <button class="btn ghost sm" type="button" id="rg-result-close">收起</button>
+              </div>
+              <ul class="built-files" id="rg-result-files"></ul>
+            </div>
+          </div>
+
+          <!-- 直连与旧克隆流量分组 -->
+          <div class="relay-other-sec" id="relay-other-sec" hidden>
+            <div class="panel-head" style="margin:6px 2px 10px">
+              <h2 class="panel-title">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13 13 0 0 0 0 18M12 3a13 13 0 0 1 0 18"/></svg>
+                <span>直连与旧克隆流量</span>
+              </h2>
+            </div>
+            <div class="relay-other-grid" id="relay-other-grid"></div>
+          </div>
+
           <div class="err" id="relay-err"></div>
         </div>
 
@@ -4320,11 +4958,56 @@ label.f > span.port-field-ok,
                 <input class="in" id="cl-days" value="0" inputmode="numeric" placeholder="0">
               </label>
             </div>
+
+            <div class="cl-routes-box">
+              <div class="cl-routes-lbl">
+                <span>走哪些机子</span>
+                <em>可多选；不选则沿用旧行为（全部线路）</em>
+              </div>
+              <div class="route-pick-list" id="cl-routes-list"></div>
+              <p class="hint" id="cl-routes-hint" style="margin:6px 0 0">未勾选任何机子：沿用旧行为，包含全部中转线路并保留直连兜底。</p>
+            </div>
+
+            <div class="rg-opts">
+              <div class="rg-opt-item">
+                <div class="rg-opt-info">
+                  <b>附带直连备用</b>
+                  <small id="cl-fallback-desc">国内直连落地机通常不通</small>
+                </div>
+                <label class="toggle"><input type="checkbox" id="cl-fallback" aria-label="附带直连备用"></label>
+              </div>
+              <div class="rg-opt-mode">
+                <div class="rg-opt-info">
+                  <b>分流模式</b>
+                  <small>控制国内外流量路由方式</small>
+                </div>
+                <div class="seg" id="cl-mode">
+                  <button type="button" class="on" data-v="global">全部走代理</button>
+                  <button type="button" data-v="cn-direct">国内直连</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="rg-notice" id="cl-cn-warn" role="alert" style="margin-top:10px;margin-bottom:0" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              <span>国内直连模式下，访问国内网站会看到你的真实 IP。</span>
+            </div>
+
             <div class="actions" style="margin-top:14px">
               <button class="btn" id="cl-create">创建克隆</button>
-              <span class="hint" style="margin:0">生成的配置文件自动优先走中转线路，直连落地作为备用。</span>
             </div>
             <div class="err" id="cl-add-err"></div>
+          </div>
+
+          <div class="clone-list-bar" id="cl-list-bar" hidden>
+            <h2 class="panel-title">
+              <span>已创建的克隆</span>
+              <span class="tag" id="cl-count-tag" style="margin-left:0">0 份</span>
+            </h2>
+            <div class="seg" id="cl-view-mode" role="group" aria-label="列表显示方式">
+              <button type="button" class="on" data-v="grouped">按机子分组</button>
+              <button type="button" data-v="all">全部</button>
+            </div>
           </div>
 
           <div id="cl-empty" hidden></div>
@@ -5971,6 +6654,13 @@ function formatRelayCreated(val) {
 const rw = {
   landing: { ip: "", ready: false },
   relays: [],
+  usageMachines: [],
+  baseLines: [],
+  cloneEmails: [],
+  selectedIds: new Set(),
+  genMode: "global",
+  genFiles: [],
+  genName: "",
   recent: [],
   confirmDeleteId: null,
   auth: "pw",
@@ -5994,6 +6684,13 @@ function getRelayRememberDefault(probeSaved) {
 function resetRelayState() {
   rw.landing = { ip: "", ready: false };
   rw.relays = [];
+  rw.usageMachines = [];
+  rw.baseLines = [];
+  rw.cloneEmails = [];
+  rw.selectedIds.clear();
+  rw.genMode = "global";
+  rw.genFiles = [];
+  rw.genName = "";
   rw.confirmDeleteId = null;
   rw.probe = null;
   rw.probedIP = "";
@@ -6004,7 +6701,206 @@ function resetRelayState() {
   rw.pendingFp = "";
   rw.keyPEM = "";
   rw.lastCheckId = "";
+  const gp = $("#relay-gen-panel"); if (gp) gp.hidden = true;
+  const os = $("#relay-other-sec"); if (os) os.hidden = true;
+  const rr = $("#rg-result"); if (rr) rr.hidden = true;
   relayWizShow(false);
+}
+
+function populateBaseLineSelect(sel, baseLines, cloneEmails) {
+  if (!sel) return;
+  const prev = sel.value;
+  sel.innerHTML = "";
+  const skip = new Set((cloneEmails || []).filter(Boolean));
+  const raw = Array.isArray(baseLines) ? baseLines : [];
+  const filtered = raw.filter(x => !skip.has(x.email));
+  const list = filtered.length ? filtered : raw;
+  if (!list.length) {
+    const opt = document.createElement("option");
+    opt.value = "VPS";
+    opt.textContent = "VPS 默认线路";
+    sel.append(opt);
+    return;
+  }
+  list.forEach(x => {
+    const opt = document.createElement("option");
+    opt.value = x.email || x.label;
+    opt.textContent = (x.label || x.email) + (x.email && x.label !== x.email ? " (" + x.email + ")" : "");
+    sel.append(opt);
+  });
+  if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+}
+
+function findUsageMachine(machines, key) {
+  return (Array.isArray(machines) ? machines : []).find(m => m && m.key === key) || null;
+}
+
+function buildMachineUsageEl(machine, emptyText) {
+  const wrap = document.createElement("div");
+  wrap.className = "relay-usage";
+
+  const clones = machine && Array.isArray(machine.clones) ? machine.clones : [];
+  const head = document.createElement("div");
+  head.className = "ru-head";
+  const hl = document.createElement("span");
+  hl.className = "ru-head-l";
+  hl.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 7-4-14-3 7H2"/></svg><span>关联配置与流量</span>';
+  const cntTag = document.createElement("span");
+  cntTag.className = "tag" + (clones.length ? " accent" : "");
+  cntTag.style.marginLeft = "0";
+  cntTag.textContent = clones.length + " 份配置";
+  head.append(hl, cntTag);
+  wrap.append(head);
+
+  if (!clones.length) {
+    const em = document.createElement("div");
+    em.className = "ru-empty";
+    em.textContent = emptyText || "暂无关联配置";
+    wrap.append(em);
+    return wrap;
+  }
+
+  const list = document.createElement("div");
+  list.className = "ru-list";
+
+  clones.forEach(c => {
+    const isMissing = !!c.missing;
+    const used = (Number(c.up) || 0) + (Number(c.down) || 0);
+    const limit = Number(c.totalGB) || 0;
+    const pct = limit > 0 ? Math.min(100, (100 * used) / limit) : 0;
+    const isWarn = limit > 0 && pct > 80 && pct < 100;
+    const isOver = limit > 0 && used >= limit;
+    const exp = cloneExpiryInfo(c.expiryTime);
+
+    const item = document.createElement("div");
+    item.className = "ru-item" + (isMissing ? " is-missing" : (!c.enable ? " is-disabled" : ""));
+
+    const top = document.createElement("div");
+    top.className = "ru-item-top";
+
+    const title = document.createElement("div");
+    title.className = "ru-item-title";
+    const nm = document.createElement("b");
+    nm.textContent = c.name || c.id;
+    title.append(nm);
+
+    const stTag = document.createElement("span");
+    if (isMissing) {
+      stTag.className = "tag warn";
+      stTag.textContent = "面板上已不存在";
+    } else if (exp.expired) {
+      stTag.className = "tag bad";
+      stTag.textContent = "已过期";
+    } else if (isOver) {
+      stTag.className = "tag bad";
+      stTag.textContent = "流量已用完";
+    } else if (!c.enable) {
+      stTag.className = "tag";
+      stTag.textContent = "已停用";
+    } else if (isWarn) {
+      stTag.className = "tag warn";
+      stTag.textContent = "流量预警 " + Math.round(pct) + "%";
+    } else {
+      stTag.className = "tag good";
+      stTag.textContent = "已启用";
+    }
+    title.append(stTag);
+
+    if (c.shared) {
+      const shTag = document.createElement("span");
+      shTag.className = "tag warn";
+      shTag.textContent = "多机共用，流量未拆分";
+      title.append(shTag);
+    }
+
+    const expEl = document.createElement("span");
+    expEl.className = "ru-exp" + (exp.state === "bad" ? " bad" : exp.state === "warn" ? " warn" : exp.state === "ok" ? " ok" : "");
+    expEl.textContent = isMissing ? "面板缺失" : exp.badge;
+    expEl.title = exp.text;
+
+    top.append(title, expEl);
+    item.append(top);
+
+    if (isMissing) {
+      const mSub = document.createElement("div");
+      mSub.className = "ru-item-sub";
+      mSub.textContent = "该客户端已在 3x-ui 面板上删除，无法统计流量（可在「克隆与流量」页清理记录）";
+      item.append(mSub);
+    } else {
+      const uRow = document.createElement("div");
+      uRow.className = "ru-item-usage";
+      const uVal = document.createElement("b");
+      if (limit > 0) {
+        uVal.textContent = fmtBytes(used) + " / " + fmtBytes(limit) + "（" + Math.round(pct) + "%）";
+        if (isOver) uVal.className = "is-bad";
+        else if (isWarn) uVal.className = "is-warn";
+      } else {
+        uVal.textContent = fmtBytes(used) + " / 不限";
+      }
+      const uSub = document.createElement("span");
+      uSub.className = "ru-item-sub";
+      uSub.textContent = "↑ " + fmtBytes(c.up) + " · ↓ " + fmtBytes(c.down);
+      uRow.append(uVal, uSub);
+
+      const meter = document.createElement("div");
+      meter.className = "ru-meter" + (limit === 0 ? " unlimited" : "");
+      const bar = document.createElement("i");
+      if (limit > 0) {
+        bar.className = isOver ? "hot" : isWarn ? "warm" : "";
+        bar.style.width = Math.max(pct, used > 0 ? 2 : 0) + "%";
+      }
+      meter.append(bar);
+      item.append(uRow, meter);
+    }
+
+    list.append(item);
+  });
+
+  wrap.append(list);
+
+  const sumUp = Number(machine && machine.sumUp) || 0;
+  const sumDown = Number(machine && machine.sumDown) || 0;
+  const sumTotal = sumUp + sumDown;
+  const sharedUp = Number(machine && machine.sharedUp) || 0;
+  const sharedDown = Number(machine && machine.sharedDown) || 0;
+  const sharedTotal = sharedUp + sharedDown;
+  const hasShared = sharedTotal > 0 || clones.some(c => !!c.shared);
+
+  const sumBox = document.createElement("div");
+  sumBox.className = "ru-summary";
+
+  const row1 = document.createElement("div");
+  row1.className = "ru-summary-row";
+  const lbl1 = document.createElement("span");
+  lbl1.textContent = hasShared ? "合计（本机独享，不含共用）" : "流量合计";
+  const val1 = document.createElement("span");
+  const st1 = document.createElement("strong");
+  st1.textContent = fmtBytes(sumTotal);
+  const dt1 = document.createElement("span");
+  dt1.className = "ru-summary-detail";
+  dt1.textContent = " （↑ " + fmtBytes(sumUp) + " · ↓ " + fmtBytes(sumDown) + "）";
+  val1.append(st1, dt1);
+  row1.append(lbl1, val1);
+  sumBox.append(row1);
+
+  if (hasShared) {
+    const row2 = document.createElement("div");
+    row2.className = "ru-summary-row is-shared";
+    const lbl2 = document.createElement("span");
+    lbl2.textContent = "多机共用流量（未拆分）";
+    const val2 = document.createElement("span");
+    const st2 = document.createElement("strong");
+    st2.textContent = fmtBytes(sharedTotal);
+    const dt2 = document.createElement("span");
+    dt2.className = "ru-summary-detail";
+    dt2.textContent = " （↑ " + fmtBytes(sharedUp) + " · ↓ " + fmtBytes(sharedDown) + "）";
+    val2.append(st2, dt2);
+    row2.append(lbl2, val2);
+    sumBox.append(row2);
+  }
+
+  wrap.append(sumBox);
+  return wrap;
 }
 
 function relayWizShow(on) {
@@ -6058,6 +6954,161 @@ function relayRenderGuide(opts) {
   box.hidden = false;
 }
 
+function renderRelayGenSelected() {
+  const box = $("#rg-picked");
+  if (!box) return;
+  box.innerHTML = "";
+  const lbl = document.createElement("span");
+  lbl.className = "rg-picked-lbl";
+  lbl.textContent = "已选机子：";
+  box.append(lbl);
+
+  const selected = (rw.relays || []).filter(r => rw.selectedIds.has(r.id));
+  if (!selected.length) {
+    const empty = document.createElement("span");
+    empty.className = "rg-picked-empty";
+    empty.textContent = "请先在上方勾选 1 台或多台中转机";
+    box.append(empty);
+  } else {
+    selected.forEach(r => {
+      const chip = document.createElement("span");
+      chip.className = "rg-chip";
+      chip.append((r.flag ? (r.flag + " ") : "") + (r.name || r.relayIP));
+      const xBtn = document.createElement("button");
+      xBtn.type = "button";
+      xBtn.title = "取消选择 " + (r.name || r.relayIP);
+      xBtn.setAttribute("aria-label", "取消选择 " + (r.name || r.relayIP));
+      xBtn.textContent = "×";
+      xBtn.onclick = () => {
+        rw.selectedIds.delete(r.id);
+        renderRelayList();
+        renderRelayGenSelected();
+      };
+      chip.append(xBtn);
+      box.append(chip);
+    });
+  }
+
+  const warn = $("#rg-multi-warn");
+  if (warn) warn.hidden = selected.length < 2;
+}
+
+function renderRelayGenResult() {
+  const wrap = $("#rg-result");
+  const ul = $("#rg-result-files");
+  if (!wrap || !ul) return;
+  ul.innerHTML = "";
+  const files = Array.isArray(rw.genFiles) ? rw.genFiles : [];
+  if (!files.length) {
+    wrap.hidden = true;
+    return;
+  }
+  $("#rg-result-title").textContent = rw.genName ? ("「" + rw.genName + "」配置已生成") : "配置已生成";
+  files.forEach(item => {
+    const li = document.createElement("li");
+    li.className = "built-file";
+    const nm = document.createElement("span");
+    nm.className = "built-file-name";
+    nm.textContent = configFileLabel(item);
+    const acts = document.createElement("div");
+    acts.className = "built-file-acts";
+    const cp = document.createElement("button");
+    cp.className = "btn mint sm";
+    cp.type = "button";
+    cp.textContent = "复制";
+    cp.onclick = () => copyConfigItem(item);
+    const dl = document.createElement("button");
+    dl.className = "btn ghost sm";
+    dl.type = "button";
+    dl.textContent = "下载";
+    dl.onclick = () => downloadConfigItem(item);
+    acts.append(cp, dl);
+    li.append(nm, acts);
+    ul.append(li);
+  });
+  wrap.hidden = false;
+}
+
+function renderRelayGenPanel() {
+  const panel = $("#relay-gen-panel");
+  if (!panel) return;
+  if (!rw.landing.ready || !(rw.relays || []).length) {
+    panel.hidden = true;
+    return;
+  }
+  panel.hidden = false;
+  populateBaseLineSelect($("#rg-base"), rw.baseLines, rw.cloneEmails);
+  [...$("#rg-mode").children].forEach(b => b.classList.toggle("on", b.dataset.v === rw.genMode));
+  $("#rg-cn-warn").hidden = rw.genMode !== "cn-direct";
+  renderRelayGenSelected();
+  renderRelayGenResult();
+}
+
+function renderRelayOtherUsage() {
+  const sec = $("#relay-other-sec");
+  const grid = $("#relay-other-grid");
+  if (!sec || !grid) return;
+  grid.innerHTML = "";
+  if (!rw.landing.ready) {
+    sec.hidden = true;
+    return;
+  }
+  const defs = [
+    {
+      key: "direct",
+      title: "直连落地机",
+      desc: "仅直连落地机、不经过中转的配置",
+      empty: "暂无直连配置",
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13 13 0 0 0 0 18M12 3a13 13 0 0 1 0 18"/></svg>'
+    },
+    {
+      key: "all",
+      title: "未指定（旧克隆）",
+      desc: "早期创建未指定机子的旧克隆，默认包含全部线路",
+      empty: "暂无未指定机子的旧克隆",
+      icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>'
+    }
+  ];
+
+  defs.forEach(def => {
+    const machine = findUsageMachine(rw.usageMachines, def.key) || {
+      key: def.key,
+      label: def.title,
+      flag: "",
+      clones: [],
+      sumUp: 0,
+      sumDown: 0,
+      sharedUp: 0,
+      sharedDown: 0
+    };
+    const card = document.createElement("div");
+    card.className = "relay-other-card";
+
+    const top = document.createElement("div");
+    top.className = "relay-other-top";
+    const idWrap = document.createElement("div");
+    idWrap.className = "relay-other-id";
+    const ico = document.createElement("div");
+    ico.className = "relay-other-ico";
+    ico.innerHTML = def.icon;
+    const ti = document.createElement("div");
+    ti.className = "relay-other-title";
+    const b = document.createElement("b");
+    b.textContent = machine.label || def.title;
+    const sm = document.createElement("small");
+    sm.textContent = def.desc;
+    ti.append(b, sm);
+    idWrap.append(ico, ti);
+    top.append(idWrap);
+
+    const usageEl = buildMachineUsageEl(machine, def.empty);
+    card.append(top, usageEl);
+    grid.append(card);
+  });
+
+  sec.hidden = false;
+}
+
 function renderRelayList() {
   const box = $("#relay-list");
   box.innerHTML = "";
@@ -6066,13 +7117,31 @@ function renderRelayList() {
   relays.forEach(x => {
     const card = document.createElement("div");
     const isConfirm = rw.confirmDeleteId === x.id;
-    card.className = "relay-card" + (isConfirm ? " confirming" : "");
+    const isPicked = rw.selectedIds.has(x.id);
+    card.className = "relay-card" + (isConfirm ? " confirming" : "") + (isPicked ? " is-selected" : "");
 
     const top = document.createElement("div");
     top.className = "relay-card-top";
 
     const idWrap = document.createElement("div");
     idWrap.className = "relay-card-id";
+
+    const pickWrap = document.createElement("label");
+    pickWrap.className = "relay-pick-wrap";
+    pickWrap.title = "勾选此中转机用于一键生成配置";
+    const pick = document.createElement("input");
+    pick.type = "checkbox";
+    pick.className = "relay-pick";
+    pick.checked = isPicked;
+    pick.setAttribute("aria-label", "选择中转机 " + (x.name || x.relayIP));
+    pick.addEventListener("change", () => {
+      if (pick.checked) rw.selectedIds.add(x.id);
+      else rw.selectedIds.delete(x.id);
+      card.classList.toggle("is-selected", pick.checked);
+      renderRelayGenSelected();
+    });
+    pickWrap.append(pick);
+
     const flag = document.createElement("div");
     if (x.flag) {
       flag.className = "relay-flag";
@@ -6119,7 +7188,7 @@ function renderRelayList() {
       }
     }
     info.append(tRow, sub);
-    idWrap.append(flag, info);
+    idWrap.append(pickWrap, flag, info);
 
     const acts = document.createElement("div");
     acts.className = "relay-card-acts";
@@ -6159,7 +7228,10 @@ function renderRelayList() {
       pRow.append(chip);
     });
 
-    card.append(top, pRow);
+    const machineUsage = findUsageMachine(rw.usageMachines, x.id);
+    const usageEl = buildMachineUsageEl(machineUsage, "暂无经此中转生成的配置");
+
+    card.append(top, pRow, usageEl);
 
     if (isConfirm) {
       const bar = document.createElement("div");
@@ -6198,14 +7270,31 @@ function renderRelayList() {
   });
 }
 
+async function refreshRelayUsageOnly() {
+  try {
+    const [usRes, clRes] = await Promise.all([
+      apiGet("relay/usage").catch(() => ({ machines: [] })),
+      api("clone/list").catch(() => ({ clones: [] }))
+    ]);
+    rw.usageMachines = Array.isArray(usRes.machines) ? usRes.machines : [];
+    rw.cloneEmails = Array.isArray(clRes.clones) ? clRes.clones.map(c => c.email).filter(Boolean) : [];
+    renderRelayList();
+    renderRelayGenPanel();
+    renderRelayOtherUsage();
+  } catch (e) {}
+}
+
 async function loadRelays() {
   relayWizShow(false);
   rw.confirmDeleteId = null;
   $("#relay-err").textContent = "";
+  $("#rg-err").textContent = "";
 
   if (!st.conn) {
     $("#relay-acts").hidden = true;
     $("#relay-topo").hidden = true;
+    $("#relay-gen-panel").hidden = true;
+    $("#relay-other-sec").hidden = true;
     $("#relay-list").innerHTML = "";
     $("#relay-sub").textContent = "中转线路绑定在当前登录的落地服务器上，请先登录落地机。";
     relayRenderGuide({
@@ -6221,15 +7310,29 @@ async function loadRelays() {
   $("#relay-acts").hidden = false;
   $("#relay-guide").hidden = true;
   $("#relay-topo").hidden = true;
+  $("#relay-gen-panel").hidden = true;
+  $("#relay-other-sec").hidden = true;
   $("#relay-open-add").hidden = true;
   $("#relay-check-all").hidden = true;
   $("#relay-sub").textContent = "正在读取落地机 " + st.conn.ip + " 的中转线路…";
   $("#relay-list").innerHTML = '<div class="skel"></div><div class="skel"></div>';
 
   try {
-    const r = await apiGet("relay/list");
+    const [r, usRes, exRes, clRes] = await Promise.all([
+      apiGet("relay/list"),
+      apiGet("relay/usage").catch(() => ({ machines: [] })),
+      api("exits").catch(() => ({ exits: [] })),
+      api("clone/list").catch(() => ({ clones: [] }))
+    ]);
     rw.landing = r.landing || { ip: st.conn.ip, ready: false };
     rw.relays = Array.isArray(r.relays) ? r.relays : [];
+    rw.usageMachines = Array.isArray(usRes.machines) ? usRes.machines : [];
+    rw.baseLines = Array.isArray(exRes.exits) ? exRes.exits : [];
+    rw.cloneEmails = Array.isArray(clRes.clones) ? clRes.clones.map(c => c.email).filter(Boolean) : [];
+    const validIds = new Set(rw.relays.map(x => x.id));
+    for (const id of [...rw.selectedIds]) {
+      if (!validIds.has(id)) rw.selectedIds.delete(id);
+    }
     const landIP = rw.landing.ip || st.conn.ip;
     $("#relay-list").innerHTML = "";
 
@@ -6237,6 +7340,8 @@ async function loadRelays() {
       $("#relay-sub").textContent = "落地机 " + landIP + " 尚未完成 VPN 搭建。";
       $("#relay-open-add").hidden = true;
       $("#relay-check-all").hidden = true;
+      $("#relay-gen-panel").hidden = true;
+      $("#relay-other-sec").hidden = true;
       relayRenderGuide({
         warn: true,
         iconSvg: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>',
@@ -6251,7 +7356,7 @@ async function loadRelays() {
       return;
     }
 
-    $("#relay-sub").textContent = "落地机 " + landIP + " 已就绪 · 配置文件会自动加入中转线路并保留直连作为备用。";
+    $("#relay-sub").textContent = "落地机 " + landIP + " 已就绪 · 勾选上方中转机即可一键生成独立防泄露配置，并按机子查看流量统计。";
     $("#relay-topo-land").textContent = landIP;
     $("#relay-topo-mid").textContent = rw.relays.length ? ("中转机 · " + rw.relays.length + " 台") : "待添加中转机";
     $("#relay-topo-meta").textContent = rw.relays.length ? ("共 " + rw.relays.length + " 条中转") : "落地机就绪";
@@ -6271,6 +7376,8 @@ async function loadRelays() {
       $("#relay-guide").hidden = true;
       renderRelayList();
     }
+    renderRelayGenPanel();
+    renderRelayOtherUsage();
   } catch (err) {
     $("#relay-list").innerHTML = "";
     $("#relay-err").textContent = err.message;
@@ -6775,6 +7882,103 @@ $("#rw-fp2-no").addEventListener("click", () => {
 $("#rw-auto-port").addEventListener("click", autoPickRelayPorts);
 $("#rw-submit").addEventListener("click", () => submitRelayAdd());
 
+$("#rg-sel-all").addEventListener("click", () => {
+  (rw.relays || []).forEach(r => rw.selectedIds.add(r.id));
+  renderRelayList();
+  renderRelayGenSelected();
+});
+$("#rg-sel-clear").addEventListener("click", () => {
+  rw.selectedIds.clear();
+  renderRelayList();
+  renderRelayGenSelected();
+});
+$("#rg-mode").addEventListener("click", e => {
+  const b = e.target.closest("button[data-v]");
+  if (!b) return;
+  rw.genMode = b.dataset.v === "cn-direct" ? "cn-direct" : "global";
+  [...$("#rg-mode").children].forEach(x => x.classList.toggle("on", x.dataset.v === rw.genMode));
+  $("#rg-cn-warn").hidden = rw.genMode !== "cn-direct";
+});
+$("#rg-result-close").addEventListener("click", () => {
+  rw.genFiles = [];
+  rw.genName = "";
+  $("#rg-result").hidden = true;
+});
+$("#rg-create").addEventListener("click", async () => {
+  const btn = $("#rg-create");
+  $("#rg-err").textContent = "";
+  const routes = (rw.relays || []).filter(r => rw.selectedIds.has(r.id)).map(r => r.id);
+  const baseLine = $("#rg-base").value;
+  const name = $("#rg-name").value.trim();
+  const totalGB = parseFloat($("#rg-gb").value.trim() || "0");
+  const days = parseInt($("#rg-days").value.trim() || "0", 10);
+  const fallbackDirect = !!$("#rg-fallback").checked;
+  const mode = rw.genMode === "cn-direct" ? "cn-direct" : "global";
+
+  if (!routes.length) { $("#rg-err").textContent = "请先在上方勾选至少 1 台中转机"; return; }
+  if (!baseLine) { $("#rg-err").textContent = "请先选择基础线路"; return; }
+  if (!name) { $("#rg-err").textContent = "请填写配置名称，例如 香港专线-自用"; $("#rg-name").focus(); return; }
+  if (Number.isNaN(totalGB) || totalGB < 0) { $("#rg-err").textContent = "流量上限需为大于或等于 0 的数字（0 表示不限）"; $("#rg-gb").focus(); return; }
+  if (Number.isNaN(days) || days < 0 || days > 36500) { $("#rg-err").textContent = "有效天数需为 0–36500 的整数（0 表示不限期）"; $("#rg-days").focus(); return; }
+
+  const payload = {
+    baseLine,
+    name,
+    totalGB,
+    days,
+    routes,
+    fallbackDirect,
+    hardened: true,
+    mode
+  };
+
+  const onCreated = async res => {
+    const files = (res && Array.isArray(res.files) && res.files.length)
+      ? res.files
+      : (res && res.clone && Array.isArray(res.clone.files) ? res.clone.files : []);
+    rw.genFiles = files;
+    rw.genName = name;
+    $("#rg-name").value = "";
+    $("#rg-gb").value = "0";
+    $("#rg-days").value = "0";
+    toast("已生成防泄露配置「" + name + "」");
+    await refreshRelayUsageOnly();
+    if ($("#rg-result") && !$("#rg-result").hidden) {
+      $("#rg-result").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  };
+
+  busy(btn, true, "生成中…");
+  try {
+    const res = await api("clone/add", payload);
+    await onCreated(res);
+  } catch (err) {
+    if (err && err.data && err.data.needConfirm) {
+      busy(btn, false, "生成中…");
+      const r = await confirmCloneRestart({
+        title: "生成配置「" + name + "」需要重启 Xray",
+        errText: err.data.err || err.message,
+        yesText: "确认重启并生成",
+        busyText: "生成并重启中…",
+        danger: false,
+        onConfirm: async () => {
+          const res2 = await api("clone/add", Object.assign({}, payload, { confirmRestart: true }));
+          await onCreated(res2);
+        }
+      });
+      if (r && r.error) {
+        $("#rg-err").textContent = r.error.message;
+        alertCat(r.error);
+      }
+      return;
+    }
+    $("#rg-err").textContent = err.message;
+    alertCat(err);
+  } finally {
+    busy(btn, false, "生成中…");
+  }
+});
+
 // ---------- 配置文件复制与下载辅助 ----------
 function configFileLabel(item) {
   if (!item) return "";
@@ -6855,8 +8059,13 @@ async function downloadConfigItem(item) {
 // ---------- 克隆与流量 ----------
 const cl = {
   baseLines: [],
+  relays: [],
+  usageMachines: [],
   clones: [],
-  confirmId: null,
+  selectedRoutes: new Set(),
+  mode: "global",
+  viewMode: "grouped",
+  confirmKey: "",
   confirmKind: "",
   editing: null,
   editingOrig: null
@@ -6864,8 +8073,13 @@ const cl = {
 
 function resetCloneState() {
   cl.baseLines = [];
+  cl.relays = [];
+  cl.usageMachines = [];
   cl.clones = [];
-  cl.confirmId = null;
+  cl.selectedRoutes.clear();
+  cl.mode = "global";
+  cl.viewMode = "grouped";
+  cl.confirmKey = "";
   cl.confirmKind = "";
   cl.editing = null;
   cl.editingOrig = null;
@@ -6912,27 +8126,133 @@ function baseLineDisplayName(baseLine) {
 }
 
 function renderCloneBaseSelect() {
-  const sel = $("#cl-base");
-  const prev = sel.value;
-  sel.innerHTML = "";
-  const cloneEmails = new Set((cl.clones || []).map(c => c.email).filter(Boolean));
-  const raw = cl.baseLines || [];
-  const filtered = raw.filter(x => !cloneEmails.has(x.email));
-  const list = filtered.length ? filtered : raw;
-  if (!list.length) {
-    const opt = document.createElement("option");
-    opt.value = "VPS";
-    opt.textContent = "VPS 默认线路";
-    sel.append(opt);
-    return;
-  }
-  list.forEach(x => {
-    const opt = document.createElement("option");
-    opt.value = x.email || x.label;
-    opt.textContent = (x.label || x.email) + (x.email && x.label !== x.email ? " (" + x.email + ")" : "");
-    sel.append(opt);
+  populateBaseLineSelect(
+    $("#cl-base"),
+    cl.baseLines,
+    (cl.clones || []).map(c => c.email).filter(Boolean)
+  );
+}
+
+function renderCloneRoutesPicker() {
+  const box = $("#cl-routes-list");
+  if (!box) return;
+  box.innerHTML = "";
+
+  const opts = [{ key: "direct", label: "直连落地机" }];
+  (cl.relays || []).forEach(r => {
+    opts.push({
+      key: r.id,
+      label: (r.flag ? (r.flag + " ") : "") + "中转·" + (r.name || r.relayIP)
+    });
   });
-  if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+
+  opts.forEach(opt => {
+    const picked = cl.selectedRoutes.has(opt.key);
+    const lbl = document.createElement("label");
+    lbl.className = "route-pill" + (picked ? " on" : "");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = picked;
+    cb.value = opt.key;
+    cb.addEventListener("change", () => {
+      if (cb.checked) cl.selectedRoutes.add(opt.key);
+      else cl.selectedRoutes.delete(opt.key);
+      lbl.classList.toggle("on", cb.checked);
+      updateCloneRoutesHint();
+    });
+    const sp = document.createElement("span");
+    sp.textContent = opt.label;
+    lbl.append(cb, sp);
+    box.append(lbl);
+  });
+
+  updateCloneRoutesHint();
+}
+
+function updateCloneRoutesHint() {
+  const hint = $("#cl-routes-hint");
+  const fb = $("#cl-fallback");
+  const fbDesc = $("#cl-fallback-desc");
+  const count = cl.selectedRoutes.size;
+  const hasDirect = cl.selectedRoutes.has("direct");
+
+  if (hint) {
+    if (count === 0) {
+      hint.textContent = "未勾选任何机子：沿用旧行为，包含全部中转线路并保留直连兜底。";
+    } else if (count >= 2) {
+      hint.textContent = "已勾选 " + count + " 个机子：多台合在一份配置里只能看到这份配置的总流量，想分开看请每台单独生成。";
+    } else {
+      hint.textContent = hasDirect
+        ? "已指定仅直连落地机（不经中转）。"
+        : "已指定仅走所选中转机。";
+    }
+  }
+  if (fb) {
+    fb.disabled = hasDirect || count === 0;
+    if (hasDirect || count === 0) fb.checked = false;
+  }
+  if (fbDesc) {
+    if (count === 0) fbDesc.textContent = "未指定机子时已默认保留直连备用（国内直连落地机通常不通）";
+    else if (hasDirect) fbDesc.textContent = "已直接勾选直连落地机（国内直连落地机通常不通）";
+    else fbDesc.textContent = "国内直连落地机通常不通";
+  }
+  [...$("#cl-mode").children].forEach(b => b.classList.toggle("on", b.dataset.v === cl.mode));
+  $("#cl-cn-warn").hidden = cl.mode !== "cn-direct";
+}
+
+function resolveCloneRouteLabels(c) {
+  if (Array.isArray(c.routeLabels) && c.routeLabels.length) return c.routeLabels;
+  if (Array.isArray(c.routes) && c.routes.length) {
+    return c.routes.map(rk => {
+      if (rk === "direct") return "直连";
+      const found = (cl.relays || []).find(r => r.id === rk);
+      return found ? ("中转·" + (found.name || found.relayIP)) : ("中转·" + rk);
+    });
+  }
+  return [];
+}
+
+function buildFallbackCloneGroups() {
+  const buckets = new Map();
+  (cl.relays || []).forEach(r => {
+    buckets.set(r.id, {
+      key: r.id,
+      label: "中转·" + (r.name || r.relayIP),
+      flag: r.flag || "",
+      clones: [],
+      sumUp: 0,
+      sumDown: 0,
+      sharedUp: 0,
+      sharedDown: 0
+    });
+  });
+  buckets.set("direct", { key: "direct", label: "直连落地机", flag: "", clones: [], sumUp: 0, sumDown: 0, sharedUp: 0, sharedDown: 0 });
+  buckets.set("all", { key: "all", label: "未指定（旧克隆）", flag: "", clones: [], sumUp: 0, sumDown: 0, sharedUp: 0, sharedDown: 0 });
+
+  (cl.clones || []).forEach(c => {
+    const rs = Array.isArray(c.routes) ? [...new Set(c.routes.filter(Boolean))] : [];
+    const up = Number(c.up) || 0;
+    const down = Number(c.down) || 0;
+    if (!rs.length) {
+      const b = buckets.get("all");
+      b.clones.push(Object.assign({}, c, { shared: false }));
+      if (!c.missing) { b.sumUp += up; b.sumDown += down; }
+      return;
+    }
+    const isShared = rs.length > 1;
+    rs.forEach(rk => {
+      if (!buckets.has(rk)) {
+        buckets.set(rk, { key: rk, label: rk === "direct" ? "直连落地机" : ("中转·" + rk), flag: "", clones: [], sumUp: 0, sumDown: 0, sharedUp: 0, sharedDown: 0 });
+      }
+      const b = buckets.get(rk);
+      b.clones.push(Object.assign({}, c, { shared: isShared }));
+      if (!c.missing) {
+        if (isShared) { b.sharedUp += up; b.sharedDown += down; }
+        else { b.sumUp += up; b.sumDown += down; }
+      }
+    });
+  });
+  return [...buckets.values()];
 }
 
 function renderCloneGuide(opts) {
@@ -6962,14 +8282,336 @@ function renderCloneGuide(opts) {
   box.hidden = false;
 }
 
+function buildCloneCard(c, groupKey, isShared) {
+  const isMissing = !!c.missing;
+  const used = (Number(c.up) || 0) + (Number(c.down) || 0);
+  const limit = Number(c.totalGB) || 0;
+  const pct = limit > 0 ? Math.min(100, (100 * used) / limit) : 0;
+  const isWarn = limit > 0 && pct > 80 && pct < 100;
+  const isOver = limit > 0 && used >= limit;
+  const exp = cloneExpiryInfo(c.expiryTime);
+  const cKey = (groupKey || "all") + ":" + c.id;
+  const isConfirmDel = cl.confirmKey === cKey && cl.confirmKind === "delete";
+  const isConfirmReset = !isMissing && cl.confirmKey === cKey && cl.confirmKind === "reset";
+
+  const card = document.createElement("div");
+  card.className = "clone-card"
+    + (isMissing ? " is-missing" : ((exp.expired ? " is-expired" : "") + (!c.enable ? " is-disabled" : "")))
+    + (isConfirmDel ? " confirming" : "");
+
+  const top = document.createElement("div");
+  top.className = "clone-top";
+
+  const hl = document.createElement("div");
+  hl.className = "clone-head-l";
+  const tRow = document.createElement("div");
+  tRow.className = "clone-title-row";
+  const nm = document.createElement("span");
+  nm.className = "clone-name";
+  nm.textContent = c.name || c.email || c.id;
+  tRow.append(nm);
+
+  const stTag = document.createElement("span");
+  if (isMissing) {
+    stTag.className = "tag warn";
+    stTag.textContent = "面板上已不存在";
+  } else if (exp.expired) {
+    stTag.className = "tag bad";
+    stTag.textContent = "已过期";
+  } else if (isOver) {
+    stTag.className = "tag bad";
+    stTag.textContent = "流量已用完";
+  } else if (!c.enable) {
+    stTag.className = "tag";
+    stTag.textContent = "已停用";
+  } else if (isWarn) {
+    stTag.className = "tag warn";
+    stTag.textContent = "流量预警 " + Math.round(pct) + "%";
+  } else {
+    stTag.className = "tag good";
+    stTag.textContent = "已启用";
+  }
+  tRow.append(stTag);
+
+  if (isShared) {
+    const shTag = document.createElement("span");
+    shTag.className = "tag warn";
+    shTag.textContent = "多机共用，流量未拆分";
+    tRow.append(shTag);
+  }
+
+  const meta = document.createElement("div");
+  meta.className = "clone-meta";
+  const baseSpan = document.createElement("span");
+  baseSpan.textContent = "基础线路：" + baseLineDisplayName(c.baseLine);
+  meta.append(baseSpan);
+  if (c.email) {
+    const code = document.createElement("code");
+    code.textContent = c.email;
+    meta.append(code);
+  }
+
+  const rRow = document.createElement("div");
+  rRow.className = "clone-routes-row";
+  const rLabels = resolveCloneRouteLabels(c);
+  if (rLabels.length) {
+    rLabels.forEach(lbl => {
+      const rt = document.createElement("span");
+      rt.className = "tag " + (lbl === "直连" ? "" : "accent");
+      rt.textContent = lbl;
+      rRow.append(rt);
+    });
+  } else {
+    const rt = document.createElement("span");
+    rt.className = "tag";
+    rt.textContent = "全部线路（旧克隆）";
+    rRow.append(rt);
+  }
+
+  hl.append(tRow, meta, rRow);
+  top.append(hl);
+
+  if (!isMissing) {
+    const swWrap = document.createElement("div");
+    swWrap.className = "clone-switch-wrap";
+    const swLblText = document.createElement("span");
+    swLblText.textContent = c.enable ? "启用中" : "已停用";
+    const swLbl = document.createElement("label");
+    swLbl.className = "toggle";
+    const sw = document.createElement("input");
+    sw.type = "checkbox";
+    sw.checked = !!c.enable;
+    sw.setAttribute("aria-label", "启用或停用克隆 " + (c.name || ""));
+    sw.addEventListener("change", async () => {
+      const next = !!sw.checked;
+      sw.disabled = true;
+      $("#cl-err").textContent = "";
+      try {
+        await api("clone/update", { id: c.id, enable: next });
+        toast("「" + (c.name || c.email) + "」" + (next ? "已启用" : "已停用"));
+        await loadClones(true);
+      } catch (err) {
+        sw.checked = !next;
+        $("#cl-err").textContent = err.message;
+        alertCat(err);
+      } finally {
+        sw.disabled = false;
+      }
+    });
+    swLbl.append(sw);
+    swWrap.append(swLblText, swLbl);
+    top.append(swWrap);
+  }
+
+  const acts = document.createElement("div");
+  acts.className = "clone-acts";
+
+  const btnDel = document.createElement("button");
+  btnDel.className = "btn ghost sm danger-link";
+  btnDel.textContent = isConfirmDel ? "收起" : (isMissing ? "删除记录" : "删除");
+  btnDel.onclick = () => {
+    if (isConfirmDel) { cl.confirmKey = ""; cl.confirmKind = ""; }
+    else { cl.confirmKey = cKey; cl.confirmKind = "delete"; }
+    renderCloneList();
+  };
+
+  if (isMissing) {
+    const missNote = document.createElement("div");
+    missNote.className = "clone-missing-note";
+    missNote.innerHTML =
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>' +
+      '<span>该客户端已在 3x-ui 面板上被手动删除，无法继续读取流量或调整额度。可点击下方「删除记录」清理本地记录与残留配置。</span>';
+    acts.append(btnDel);
+    card.append(top, missNote, acts);
+  } else {
+    const metrics = document.createElement("div");
+    metrics.className = "clone-metrics";
+
+    const uRow = document.createElement("div");
+    uRow.className = "clone-usage-row";
+    const uMain = document.createElement("b");
+    if (limit > 0) {
+      uMain.textContent = fmtBytes(used) + " / " + fmtBytes(limit) + "（" + Math.round(pct) + "%）";
+      if (isOver) uMain.className = "is-bad";
+      else if (isWarn) uMain.className = "is-warn";
+    } else {
+      uMain.textContent = fmtBytes(used) + " / 不限";
+    }
+    const uSub = document.createElement("span");
+    uSub.className = "clone-usage-sub";
+    uSub.textContent = "↑ " + fmtBytes(c.up) + " · ↓ " + fmtBytes(c.down);
+    uRow.append(uMain, uSub);
+
+    const meter = document.createElement("div");
+    meter.className = "clone-meter" + (limit === 0 ? " unlimited" : "");
+    const bar = document.createElement("i");
+    if (limit > 0) {
+      bar.className = isOver ? "hot" : isWarn ? "warm" : "";
+      bar.style.width = Math.max(pct, used > 0 ? 2 : 0) + "%";
+    }
+    meter.append(bar);
+
+    const eRow = document.createElement("div");
+    eRow.className = "clone-exp-row";
+    const ePill = document.createElement("span");
+    ePill.className = "clone-exp-pill" + (exp.state === "bad" ? " bad" : exp.state === "warn" ? " warn" : exp.state === "ok" ? " ok" : "");
+    ePill.textContent = "到期：" + exp.text;
+    eRow.append(ePill);
+
+    const files = Array.isArray(c.files) ? c.files : [];
+    if (files.length) {
+      const fHint = document.createElement("span");
+      fHint.className = "clone-files-hint";
+      fHint.textContent = "配置文件：" + files.map(configFileLabel).join("、");
+      eRow.append(fHint);
+    }
+
+    metrics.append(uRow, meter, eRow);
+
+    const primaryFile = files.find(f => /\.ya?ml$/i.test(configFileLabel(f))) || files[0] || null;
+    const shareFile = files.find(f => /分享|link|\.txt$/i.test(configFileLabel(f))) || primaryFile;
+
+    const btnCopy = document.createElement("button");
+    btnCopy.className = "btn mint sm";
+    btnCopy.textContent = "复制配置";
+    btnCopy.onclick = () => copyConfigItem(shareFile);
+
+    const btnDown = document.createElement("button");
+    btnDown.className = "btn ghost sm";
+    btnDown.textContent = "下载配置";
+    btnDown.onclick = () => downloadConfigItem(primaryFile);
+
+    const btnEdit = document.createElement("button");
+    btnEdit.className = "btn ghost sm";
+    btnEdit.textContent = "修改额度";
+    btnEdit.onclick = () => openCloneEdit(c);
+
+    const btnReset = document.createElement("button");
+    btnReset.className = "btn ghost sm";
+    btnReset.textContent = isConfirmReset ? "收起" : "重置流量";
+    btnReset.onclick = () => {
+      if (isConfirmReset) { cl.confirmKey = ""; cl.confirmKind = ""; }
+      else { cl.confirmKey = cKey; cl.confirmKind = "reset"; }
+      renderCloneList();
+    };
+
+    acts.append(btnCopy, btnDown, btnEdit, btnReset, btnDel);
+    card.append(top, metrics, acts);
+  }
+
+  if (isConfirmReset) {
+    const barEl = document.createElement("div");
+    barEl.className = "inline-confirm";
+    const p = document.createElement("p");
+    const strong = document.createElement("strong");
+    strong.textContent = "确认重置「" + (c.name || c.email) + "」的已用流量？";
+    p.append(strong, " 已统计的上下行流量将清零，不影响流量上限和到期时间。");
+    const ca = document.createElement("div");
+    ca.className = "inline-confirm-acts";
+    const noB = document.createElement("button");
+    noB.className = "btn ghost sm";
+    noB.textContent = "取消";
+    noB.onclick = () => { cl.confirmKey = ""; cl.confirmKind = ""; renderCloneList(); };
+    const yesB = document.createElement("button");
+    yesB.className = "btn sm";
+    yesB.textContent = "确认清零";
+    yesB.onclick = async () => {
+      busy(yesB, true, "重置中…");
+      try {
+        await api("clone/reset", { id: c.id });
+        cl.confirmKey = "";
+        cl.confirmKind = "";
+        toast("已重置「" + (c.name || c.email) + "」的流量计数");
+        await loadClones(true);
+      } catch (err) {
+        busy(yesB, false, "重置中…");
+        $("#cl-err").textContent = err.message;
+        alertCat(err);
+      }
+    };
+    ca.append(noB, yesB);
+    barEl.append(p, ca);
+    card.append(barEl);
+  }
+
+  if (isConfirmDel) {
+    const barEl = document.createElement("div");
+    barEl.className = "inline-confirm danger";
+    const p = document.createElement("p");
+    const strong = document.createElement("strong");
+    strong.textContent = isMissing
+      ? ("确认删除「" + (c.name || c.email) + "」的本地记录？")
+      : ("确认删除克隆「" + (c.name || c.email) + "」？");
+    p.append(strong, isMissing
+      ? " 该客户端在面板上已不存在，将清理本地克隆记录与残留配置文件。"
+      : " 将仅删除该克隆对应的客户端与配置文件，不影响基础线路及其他用户。");
+    const ca = document.createElement("div");
+    ca.className = "inline-confirm-acts";
+    const noB = document.createElement("button");
+    noB.className = "btn ghost sm";
+    noB.textContent = "取消";
+    noB.onclick = () => { cl.confirmKey = ""; cl.confirmKind = ""; renderCloneList(); };
+    const yesB = document.createElement("button");
+    yesB.className = "btn danger sm";
+    yesB.textContent = isMissing ? "确认删除记录" : "确认删除";
+    const doneMsg = isMissing
+      ? ("已删除记录「" + (c.name || c.email) + "」")
+      : ("已删除克隆「" + (c.name || c.email) + "」");
+    yesB.onclick = async () => {
+      busy(yesB, true, "删除中…");
+      $("#cl-err").textContent = "";
+      try {
+        await api("clone/delete", { id: c.id });
+        cl.confirmKey = "";
+        cl.confirmKind = "";
+        toast(doneMsg);
+        await loadClones(true);
+      } catch (err) {
+        if (err && err.data && err.data.needConfirm) {
+          cl.confirmKey = "";
+          cl.confirmKind = "";
+          renderCloneList();
+          const res = await confirmCloneRestart({
+            title: (isMissing ? "删除记录「" : "删除「") + (c.name || c.email) + "」需要重启 Xray",
+            errText: err.data.err || err.message,
+            yesText: isMissing ? "确认重启并删除记录" : "确认重启并删除",
+            busyText: "删除并重启中…",
+            danger: true,
+            onConfirm: async () => {
+              await api("clone/delete", { id: c.id, confirmRestart: true });
+              toast(doneMsg);
+              await loadClones(true);
+            }
+          });
+          if (res && res.error) {
+            $("#cl-err").textContent = res.error.message;
+            alertCat(res.error);
+          }
+          return;
+        }
+        busy(yesB, false, "删除中…");
+        $("#cl-err").textContent = err.message;
+        alertCat(err);
+      }
+    };
+    ca.append(noB, yesB);
+    barEl.append(p, ca);
+    card.append(barEl);
+  }
+
+  return card;
+}
+
 function renderCloneList() {
   const box = $("#cl-list");
   const emptyBox = $("#cl-empty");
+  const listBar = $("#cl-list-bar");
   box.innerHTML = "";
   emptyBox.innerHTML = "";
 
   const items = cl.clones || [];
   if (!items.length) {
+    if (listBar) listBar.hidden = true;
     const wrap = document.createElement("div");
     wrap.className = "relay-guide";
     wrap.innerHTML =
@@ -6990,300 +8632,92 @@ function renderCloneList() {
   }
 
   emptyBox.hidden = true;
-  items.forEach(c => {
-    const isMissing = !!c.missing;
-    const used = (Number(c.up) || 0) + (Number(c.down) || 0);
-    const limit = Number(c.totalGB) || 0;
-    const pct = limit > 0 ? Math.min(100, (100 * used) / limit) : 0;
-    const isWarn = limit > 0 && pct > 80 && pct < 100;
-    const isOver = limit > 0 && used >= limit;
-    const exp = cloneExpiryInfo(c.expiryTime);
-    const isConfirmDel = cl.confirmId === c.id && cl.confirmKind === "delete";
-    const isConfirmReset = !isMissing && cl.confirmId === c.id && cl.confirmKind === "reset";
+  if (listBar) {
+    listBar.hidden = false;
+    $("#cl-count-tag").textContent = items.length + " 份";
+    [...$("#cl-view-mode").children].forEach(b => b.classList.toggle("on", b.dataset.v === cl.viewMode));
+  }
 
-    const card = document.createElement("div");
-    card.className = "clone-card"
-      + (isMissing ? " is-missing" : ((exp.expired ? " is-expired" : "") + (!c.enable ? " is-disabled" : "")))
-      + (isConfirmDel ? " confirming" : "");
+  if (cl.viewMode === "all") {
+    items.forEach(c => {
+      const isShared = Array.isArray(c.routes) && c.routes.length > 1;
+      box.append(buildCloneCard(c, "all", isShared));
+    });
+    return;
+  }
 
-    const top = document.createElement("div");
-    top.className = "clone-top";
+  const fullMap = new Map(items.map(c => [c.id, c]));
+  const rawGroups = (Array.isArray(cl.usageMachines) && cl.usageMachines.length)
+    ? cl.usageMachines
+    : buildFallbackCloneGroups();
 
-    const hl = document.createElement("div");
-    hl.className = "clone-head-l";
-    const tRow = document.createElement("div");
-    tRow.className = "clone-title-row";
-    const nm = document.createElement("span");
-    nm.className = "clone-name";
-    nm.textContent = c.name || c.email || c.id;
-    tRow.append(nm);
+  const nonEmpty = rawGroups.filter(m => m && Array.isArray(m.clones) && m.clones.length > 0);
+  if (!nonEmpty.length) {
+    items.forEach(c => {
+      const isShared = Array.isArray(c.routes) && c.routes.length > 1;
+      box.append(buildCloneCard(c, "all", isShared));
+    });
+    return;
+  }
 
-    const stTag = document.createElement("span");
-    if (isMissing) {
-      stTag.className = "tag warn";
-      stTag.textContent = "面板上已不存在";
-    } else if (exp.expired) {
-      stTag.className = "tag bad";
-      stTag.textContent = "已过期";
-    } else if (isOver) {
-      stTag.className = "tag bad";
-      stTag.textContent = "流量已用完";
-    } else if (!c.enable) {
-      stTag.className = "tag";
-      stTag.textContent = "已停用";
-    } else if (isWarn) {
-      stTag.className = "tag warn";
-      stTag.textContent = "流量预警 " + Math.round(pct) + "%";
-    } else {
-      stTag.className = "tag good";
-      stTag.textContent = "已启用";
+  nonEmpty.forEach(m => {
+    const grp = document.createElement("div");
+    grp.className = "clone-group";
+
+    const gh = document.createElement("div");
+    gh.className = "clone-group-head";
+
+    const gl = document.createElement("div");
+    gl.className = "clone-group-l";
+    if (m.flag) {
+      const fl = document.createElement("span");
+      fl.className = "clone-group-flag";
+      fl.textContent = m.flag;
+      gl.append(fl);
     }
-    tRow.append(stTag);
+    const gn = document.createElement("span");
+    gn.className = "clone-group-name";
+    gn.textContent = m.label || (m.key === "direct" ? "直连落地机" : m.key === "all" ? "未指定（旧克隆）" : m.key);
+    const gc = document.createElement("span");
+    gc.className = "tag accent";
+    gc.textContent = m.clones.length + " 份";
+    gl.append(gn, gc);
 
-    const meta = document.createElement("div");
-    meta.className = "clone-meta";
-    const baseSpan = document.createElement("span");
-    baseSpan.textContent = "基础线路：" + baseLineDisplayName(c.baseLine);
-    meta.append(baseSpan);
-    if (c.email) {
-      const code = document.createElement("code");
-      code.textContent = c.email;
-      meta.append(code);
-    }
-    hl.append(tRow, meta);
-    top.append(hl);
+    const gr = document.createElement("div");
+    gr.className = "clone-group-r";
+    const sumTotal = (Number(m.sumUp) || 0) + (Number(m.sumDown) || 0);
+    const sharedTotal = (Number(m.sharedUp) || 0) + (Number(m.sharedDown) || 0);
+    const hasShared = sharedTotal > 0 || m.clones.some(x => !!x.shared);
+    const sumSpan = document.createElement("span");
+    sumSpan.append(hasShared ? "本机独享：" : "流量合计：");
+    const sumStrong = document.createElement("strong");
+    sumStrong.textContent = fmtBytes(sumTotal);
+    sumSpan.append(sumStrong);
+    gr.append(sumSpan);
 
-    if (!isMissing) {
-      const swWrap = document.createElement("div");
-      swWrap.className = "clone-switch-wrap";
-      const swLblText = document.createElement("span");
-      swLblText.textContent = c.enable ? "启用中" : "已停用";
-      const swLbl = document.createElement("label");
-      swLbl.className = "toggle";
-      const sw = document.createElement("input");
-      sw.type = "checkbox";
-      sw.checked = !!c.enable;
-      sw.setAttribute("aria-label", "启用或停用克隆 " + (c.name || ""));
-      sw.addEventListener("change", async () => {
-        const next = !!sw.checked;
-        sw.disabled = true;
-        $("#cl-err").textContent = "";
-        try {
-          await api("clone/update", { id: c.id, enable: next });
-          toast("「" + (c.name || c.email) + "」" + (next ? "已启用" : "已停用"));
-          await loadClones(true);
-        } catch (err) {
-          sw.checked = !next;
-          $("#cl-err").textContent = err.message;
-          alertCat(err);
-        } finally {
-          sw.disabled = false;
-        }
-      });
-      swLbl.append(sw);
-      swWrap.append(swLblText, swLbl);
-      top.append(swWrap);
+    if (hasShared) {
+      const shSpan = document.createElement("span");
+      shSpan.className = "clone-group-shared";
+      shSpan.textContent = "多机共用：" + fmtBytes(sharedTotal);
+      gr.append(shSpan);
     }
 
-    // 操作按钮区
-    const acts = document.createElement("div");
-    acts.className = "clone-acts";
+    gh.append(gl, gr);
+    grp.append(gh);
 
-    const btnDel = document.createElement("button");
-    btnDel.className = "btn ghost sm danger-link";
-    btnDel.textContent = isConfirmDel ? "收起" : (isMissing ? "删除记录" : "删除");
-    btnDel.onclick = () => {
-      if (isConfirmDel) { cl.confirmId = null; cl.confirmKind = ""; }
-      else { cl.confirmId = c.id; cl.confirmKind = "delete"; }
-      renderCloneList();
-    };
+    m.clones.forEach(mc => {
+      const full = fullMap.get(mc.id);
+      const merged = full ? Object.assign({}, full, mc, {
+        files: full.files,
+        baseLine: full.baseLine,
+        email: full.email,
+        routes: full.routes,
+        routeLabels: full.routeLabels
+      }) : mc;
+      grp.append(buildCloneCard(merged, m.key, !!mc.shared));
+    });
 
-    if (isMissing) {
-      const missNote = document.createElement("div");
-      missNote.className = "clone-missing-note";
-      missNote.innerHTML =
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>' +
-        '<span>该客户端已在 3x-ui 面板上被手动删除，无法继续读取流量或调整额度。可点击下方「删除记录」清理本地记录与残留配置。</span>';
-      acts.append(btnDel);
-      card.append(top, missNote, acts);
-    } else {
-      // 指标区（用量进度条 + 到期时间）
-      const metrics = document.createElement("div");
-      metrics.className = "clone-metrics";
-
-      const uRow = document.createElement("div");
-      uRow.className = "clone-usage-row";
-      const uMain = document.createElement("b");
-      if (limit > 0) {
-        uMain.textContent = fmtBytes(used) + " / " + fmtBytes(limit) + "（" + Math.round(pct) + "%）";
-        if (isOver) uMain.className = "is-bad";
-        else if (isWarn) uMain.className = "is-warn";
-      } else {
-        uMain.textContent = fmtBytes(used) + " / 不限";
-      }
-      const uSub = document.createElement("span");
-      uSub.className = "clone-usage-sub";
-      uSub.textContent = "↑ " + fmtBytes(c.up) + " · ↓ " + fmtBytes(c.down);
-      uRow.append(uMain, uSub);
-
-      const meter = document.createElement("div");
-      meter.className = "clone-meter" + (limit === 0 ? " unlimited" : "");
-      const bar = document.createElement("i");
-      if (limit > 0) {
-        bar.className = isOver ? "hot" : isWarn ? "warm" : "";
-        bar.style.width = Math.max(pct, used > 0 ? 2 : 0) + "%";
-      }
-      meter.append(bar);
-
-      const eRow = document.createElement("div");
-      eRow.className = "clone-exp-row";
-      const ePill = document.createElement("span");
-      ePill.className = "clone-exp-pill" + (exp.state === "bad" ? " bad" : exp.state === "warn" ? " warn" : exp.state === "ok" ? " ok" : "");
-      ePill.textContent = "到期：" + exp.text;
-      eRow.append(ePill);
-
-      const files = Array.isArray(c.files) ? c.files : [];
-      if (files.length) {
-        const fHint = document.createElement("span");
-        fHint.className = "clone-files-hint";
-        fHint.textContent = "配置文件：" + files.map(configFileLabel).join("、");
-        eRow.append(fHint);
-      }
-
-      metrics.append(uRow, meter, eRow);
-
-      const primaryFile = files.find(f => /\.ya?ml$/i.test(configFileLabel(f))) || files[0] || null;
-      const shareFile = files.find(f => /分享|link|\.txt$/i.test(configFileLabel(f))) || primaryFile;
-
-      const btnCopy = document.createElement("button");
-      btnCopy.className = "btn mint sm";
-      btnCopy.textContent = "复制配置";
-      btnCopy.onclick = () => copyConfigItem(shareFile);
-
-      const btnDown = document.createElement("button");
-      btnDown.className = "btn ghost sm";
-      btnDown.textContent = "下载配置";
-      btnDown.onclick = () => downloadConfigItem(primaryFile);
-
-      const btnEdit = document.createElement("button");
-      btnEdit.className = "btn ghost sm";
-      btnEdit.textContent = "修改额度";
-      btnEdit.onclick = () => openCloneEdit(c);
-
-      const btnReset = document.createElement("button");
-      btnReset.className = "btn ghost sm";
-      btnReset.textContent = isConfirmReset ? "收起" : "重置流量";
-      btnReset.onclick = () => {
-        if (isConfirmReset) { cl.confirmId = null; cl.confirmKind = ""; }
-        else { cl.confirmId = c.id; cl.confirmKind = "reset"; }
-        renderCloneList();
-      };
-
-      acts.append(btnCopy, btnDown, btnEdit, btnReset, btnDel);
-      card.append(top, metrics, acts);
-    }
-
-    if (isConfirmReset) {
-      const barEl = document.createElement("div");
-      barEl.className = "inline-confirm";
-      const p = document.createElement("p");
-      const strong = document.createElement("strong");
-      strong.textContent = "确认重置「" + (c.name || c.email) + "」的已用流量？";
-      p.append(strong, " 已统计的上下行流量将清零，不影响流量上限和到期时间。");
-      const ca = document.createElement("div");
-      ca.className = "inline-confirm-acts";
-      const noB = document.createElement("button");
-      noB.className = "btn ghost sm";
-      noB.textContent = "取消";
-      noB.onclick = () => { cl.confirmId = null; cl.confirmKind = ""; renderCloneList(); };
-      const yesB = document.createElement("button");
-      yesB.className = "btn sm";
-      yesB.textContent = "确认清零";
-      yesB.onclick = async () => {
-        busy(yesB, true, "重置中…");
-        try {
-          await api("clone/reset", { id: c.id });
-          cl.confirmId = null;
-          cl.confirmKind = "";
-          toast("已重置「" + (c.name || c.email) + "」的流量计数");
-          await loadClones(true);
-        } catch (err) {
-          busy(yesB, false, "重置中…");
-          $("#cl-err").textContent = err.message;
-          alertCat(err);
-        }
-      };
-      ca.append(noB, yesB);
-      barEl.append(p, ca);
-      card.append(barEl);
-    }
-
-    if (isConfirmDel) {
-      const barEl = document.createElement("div");
-      barEl.className = "inline-confirm danger";
-      const p = document.createElement("p");
-      const strong = document.createElement("strong");
-      strong.textContent = isMissing
-        ? ("确认删除「" + (c.name || c.email) + "」的本地记录？")
-        : ("确认删除克隆「" + (c.name || c.email) + "」？");
-      p.append(strong, isMissing
-        ? " 该客户端在面板上已不存在，将清理本地克隆记录与残留配置文件。"
-        : " 将仅删除该克隆对应的客户端与配置文件，不影响基础线路及其他用户。");
-      const ca = document.createElement("div");
-      ca.className = "inline-confirm-acts";
-      const noB = document.createElement("button");
-      noB.className = "btn ghost sm";
-      noB.textContent = "取消";
-      noB.onclick = () => { cl.confirmId = null; cl.confirmKind = ""; renderCloneList(); };
-      const yesB = document.createElement("button");
-      yesB.className = "btn danger sm";
-      yesB.textContent = isMissing ? "确认删除记录" : "确认删除";
-      const doneMsg = isMissing
-        ? ("已删除记录「" + (c.name || c.email) + "」")
-        : ("已删除克隆「" + (c.name || c.email) + "」");
-      yesB.onclick = async () => {
-        busy(yesB, true, "删除中…");
-        $("#cl-err").textContent = "";
-        try {
-          await api("clone/delete", { id: c.id });
-          cl.confirmId = null;
-          cl.confirmKind = "";
-          toast(doneMsg);
-          await loadClones(true);
-        } catch (err) {
-          if (err && err.data && err.data.needConfirm) {
-            cl.confirmId = null;
-            cl.confirmKind = "";
-            renderCloneList();
-            const res = await confirmCloneRestart({
-              title: (isMissing ? "删除记录「" : "删除「") + (c.name || c.email) + "」需要重启 Xray",
-              errText: err.data.err || err.message,
-              yesText: isMissing ? "确认重启并删除记录" : "确认重启并删除",
-              busyText: "删除并重启中…",
-              danger: true,
-              onConfirm: async () => {
-                await api("clone/delete", { id: c.id, confirmRestart: true });
-                toast(doneMsg);
-                await loadClones(true);
-              }
-            });
-            if (res && res.error) {
-              $("#cl-err").textContent = res.error.message;
-              alertCat(res.error);
-            }
-            return;
-          }
-          busy(yesB, false, "删除中…");
-          $("#cl-err").textContent = err.message;
-          alertCat(err);
-        }
-      };
-      ca.append(noB, yesB);
-      barEl.append(p, ca);
-      card.append(barEl);
-    }
-
-    box.append(card);
+    box.append(grp);
   });
 }
 
@@ -7343,7 +8777,7 @@ function confirmCloneRestart(opts) {
 }
 
 async function loadClones(silent) {
-  cl.confirmId = null;
+  cl.confirmKey = "";
   cl.confirmKind = "";
   $("#cl-err").textContent = "";
   $("#cl-add-err").textContent = "";
@@ -7369,17 +8803,29 @@ async function loadClones(silent) {
     $("#cl-sub").textContent = "正在读取服务器 " + st.conn.ip + " 的克隆列表…";
     $("#cl-list").innerHTML = '<div class="skel"></div><div class="skel"></div>';
     $("#cl-empty").hidden = true;
+    if ($("#cl-list-bar")) $("#cl-list-bar").hidden = true;
   }
 
   try {
-    const [exRes, clRes] = await Promise.all([
+    const [exRes, clRes, rlRes, usRes] = await Promise.all([
       api("exits").catch(() => ({ exits: [] })),
-      api("clone/list")
+      api("clone/list"),
+      apiGet("relay/list").catch(() => ({ relays: [] })),
+      apiGet("relay/usage").catch(() => ({ machines: [] }))
     ]);
     cl.baseLines = Array.isArray(exRes.exits) ? exRes.exits : [];
     cl.clones = Array.isArray(clRes.clones) ? clRes.clones : [];
+    cl.relays = Array.isArray(rlRes.relays) ? rlRes.relays : [];
+    cl.usageMachines = Array.isArray(usRes.machines) ? usRes.machines : [];
+
+    const validRouteKeys = new Set(["direct", ...cl.relays.map(r => r.id)]);
+    for (const k of [...cl.selectedRoutes]) {
+      if (!validRouteKeys.has(k)) cl.selectedRoutes.delete(k);
+    }
+
     renderCloneBaseSelect();
-    $("#cl-sub").textContent = "服务器 " + st.conn.ip + " · 共 " + cl.clones.length + " 份克隆 · 独立管理流量与有效期。";
+    renderCloneRoutesPicker();
+    $("#cl-sub").textContent = "服务器 " + st.conn.ip + " · 共 " + cl.clones.length + " 份克隆 · 支持指定机子与按机子分组查看流量。";
     renderCloneList();
   } catch (err) {
     $("#cl-list").innerHTML = "";
@@ -7389,6 +8835,20 @@ async function loadClones(silent) {
 }
 
 $("#cl-refresh").addEventListener("click", () => loadClones(false));
+$("#cl-mode").addEventListener("click", e => {
+  const b = e.target.closest("button[data-v]");
+  if (!b) return;
+  cl.mode = b.dataset.v === "cn-direct" ? "cn-direct" : "global";
+  updateCloneRoutesHint();
+});
+$("#cl-view-mode").addEventListener("click", e => {
+  const b = e.target.closest("button[data-v]");
+  if (!b) return;
+  cl.viewMode = b.dataset.v === "all" ? "all" : "grouped";
+  cl.confirmKey = "";
+  cl.confirmKind = "";
+  renderCloneList();
+});
 $("#cl-create").addEventListener("click", async () => {
   const btn = $("#cl-create");
   $("#cl-add-err").textContent = "";
@@ -7401,6 +8861,12 @@ $("#cl-create").addEventListener("click", async () => {
   if (Number.isNaN(totalGB) || totalGB < 0) { $("#cl-add-err").textContent = "流量上限需为大于或等于 0 的数字（0 表示不限）"; $("#cl-gb").focus(); return; }
   if (Number.isNaN(days) || days < 0 || days > 36500) { $("#cl-add-err").textContent = "有效天数需为 0–36500 的整数（0 表示不限期）"; $("#cl-days").focus(); return; }
 
+  const routes = [...cl.selectedRoutes];
+  const fallbackDirect = routes.length > 0 && !routes.includes("direct") && !!$("#cl-fallback").checked;
+  const mode = cl.mode === "cn-direct" ? "cn-direct" : "global";
+  const payload = { baseLine, name, totalGB, days, fallbackDirect, mode };
+  if (routes.length > 0) payload.routes = routes;
+
   const onCreated = async () => {
     $("#cl-name").value = "";
     $("#cl-gb").value = "0";
@@ -7411,7 +8877,7 @@ $("#cl-create").addEventListener("click", async () => {
 
   busy(btn, true, "创建中…");
   try {
-    await api("clone/add", { baseLine, name, totalGB, days });
+    await api("clone/add", payload);
     await onCreated();
   } catch (err) {
     if (err && err.data && err.data.needConfirm) {
@@ -7423,7 +8889,7 @@ $("#cl-create").addEventListener("click", async () => {
         busyText: "创建并重启中…",
         danger: false,
         onConfirm: async () => {
-          await api("clone/add", { baseLine, name, totalGB, days, confirmRestart: true });
+          await api("clone/add", Object.assign({}, payload, { confirmRestart: true }));
           await onCreated();
         }
       });
@@ -9180,14 +10646,126 @@ if (MOCK_MODE) {
     let seq = 10;
 
     const mockFiles = {
-      "家人-手机_clone-US-LA-00000000000000000001.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇭🇰 中转·香港-Reality-443\"\n    type: vless\n    server: 203.0.113.20\n    port: 443\n    reality-opts:\n      support-x25519mlkem768: true\n  - name: \"🇺🇸 直连·落地-Reality-443\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n    reality-opts:\n      support-x25519mlkem768: true\n",
-      "家人-手机_clone-US-LA-00000000000000000001_分享链接.txt": "vless://00000000-0000-0000-0000-000000000001@203.0.113.20:443?security=reality&support-x25519mlkem768=1#家人-手机",
-      "工作室-备用_clone-VPS-00000000000000000002.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇭🇰 中转·香港-Reality-443\"\n    type: vless\n    server: 203.0.113.20\n    port: 443\n",
-      "临时测试_clone-JP-TYO-00000000000000000003.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇯🇵 日本住宅-Reality-443\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n",
-      "长期自用-平板_clone-VPS-00000000000000000004.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇭🇰 中转·香港-Reality-443\"\n    type: vless\n    server: 203.0.113.20\n    port: 443\n",
+      "香港办公-主力_clone-VPS-00000000000000000001.yaml": "mixed-port: 7890\nipv6: false\ntun:\n  enable: true\n  stack: mixed\n  auto-route: true\n  strict-route: true\n  auto-detect-interface: true\ndns:\n  enable: true\n  enhanced-mode: fake-ip\n  nameserver:\n    - https://1.1.1.1/dns-query\nproxies:\n  - name: \"🇭🇰 中转·香港-Reality-443\"\n    type: vless\n    server: 203.0.113.20\n    port: 443\n    reality-opts:\n      support-x25519mlkem768: true\n",
+      "香港办公-主力_clone-VPS-00000000000000000001_分享链接.txt": "vless://00000000-0000-0000-0000-000000000001@203.0.113.20:443?security=reality&support-x25519mlkem768=1#香港办公-主力",
+      "家人-手机_clone-US-LA-00000000000000000002.yaml": "mixed-port: 7890\nipv6: false\nproxies:\n  - name: \"🇭🇰 中转·香港-Reality-443\"\n    type: vless\n    server: 203.0.113.20\n    port: 443\n  - name: \"🇸🇬 中转·新加坡-Reality-10443\"\n    type: vless\n    server: 203.0.113.25\n    port: 10443\n",
+      "家人-手机_clone-US-LA-00000000000000000002_分享链接.txt": "vless://00000000-0000-0000-0000-000000000002@203.0.113.20:443?security=reality&support-x25519mlkem768=1#家人-手机",
+      "新加坡备机_clone-VPS-00000000000000000003.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇸🇬 中转·新加坡-Reality-10443\"\n    type: vless\n    server: 203.0.113.25\n    port: 10443\n",
+      "直连测试-平板_clone-VPS-00000000000000000004.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇺🇸 直连·落地-Reality-443\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n",
+      "旧设备-全局克隆_clone-JP-TYO-00000000000000000006.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇭🇰 中转·香港-Reality-443\"\n    type: vless\n    server: 203.0.113.20\n    port: 443\n  - name: \"🇸🇬 中转·新加坡-Reality-10443\"\n    type: vless\n    server: 203.0.113.25\n    port: 10443\n  - name: \"🇯🇵 日本住宅-Reality-443\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n",
       "美国住宅-洛杉矶_经机场.yaml": "mixed-port: 7890\nproxy-groups:\n  - name: 机场跳板\n    type: select\n    proxies: [\"香港-IEPL-01\", \"日本-东京-01\"]\nproxies:\n  - name: \"🇺🇸 美国住宅-洛杉矶-Reality-443 · 经机场\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n    dialer-proxy: 机场跳板\n",
       "VPS直连_经机场.yaml": "mixed-port: 7890\nproxy-groups:\n  - name: 机场跳板\n    type: select\n    proxies: [\"香港-IEPL-01\", \"日本-东京-01\"]\nproxies:\n  - name: \"VPS 默认线路-Reality-443 · 经机场\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n    dialer-proxy: 机场跳板\n"
     };
+
+    const mockRelays = qs.get("empty") === "1" ? [] : [
+      {
+        id: "r1", name: "香港", relayIP: "203.0.113.20", relaySSHPort: "22", relayUser: "root",
+        country: "HK", flag: "🇭🇰", ports: { tcp443: 443, udp8443: 8443, udp443: 443 },
+        landingIP: "203.0.113.10", created: Math.floor((now - 6 * DAY) / 1000), saved: true
+      },
+      {
+        id: "r2", name: "新加坡", relayIP: "203.0.113.25", relaySSHPort: "22", relayUser: "root",
+        country: "SG", flag: "🇸🇬", ports: { tcp443: 10443, udp8443: 18443, udp443: 10443 },
+        landingIP: "203.0.113.10", created: Math.floor((now - 2 * DAY) / 1000), saved: true
+      }
+    ];
+
+    function mockRouteLabelsFor(routes) {
+      if (!Array.isArray(routes) || !routes.length) return [];
+      return routes.map(rk => {
+        if (rk === "direct") return "直连";
+        const found = mockRelays.find(r => r.id === rk);
+        return found ? ("中转·" + found.name) : ("中转·" + rk);
+      });
+    }
+
+    function buildMockRelayUsage() {
+      const buckets = new Map();
+      mockRelays.forEach(r => {
+        buckets.set(r.id, {
+          key: r.id,
+          label: "中转·" + r.name,
+          flag: r.flag || "",
+          clones: [],
+          sumUp: 0,
+          sumDown: 0,
+          sharedUp: 0,
+          sharedDown: 0
+        });
+      });
+      buckets.set("direct", {
+        key: "direct",
+        label: "直连落地机",
+        flag: "",
+        clones: [],
+        sumUp: 0,
+        sumDown: 0,
+        sharedUp: 0,
+        sharedDown: 0
+      });
+      buckets.set("all", {
+        key: "all",
+        label: "未指定（旧克隆）",
+        flag: "",
+        clones: [],
+        sumUp: 0,
+        sumDown: 0,
+        sharedUp: 0,
+        sharedDown: 0
+      });
+
+      mockClones.forEach(c => {
+        const rs = Array.isArray(c.routes) ? [...new Set(c.routes.filter(Boolean))] : [];
+        const baseEntry = {
+          id: c.id,
+          name: c.name,
+          up: Number(c.up) || 0,
+          down: Number(c.down) || 0,
+          totalGB: Number(c.totalGB) || 0,
+          expiryTime: Number(c.expiryTime) || 0,
+          enable: !!c.enable,
+          missing: !!c.missing,
+          shared: false
+        };
+        if (!rs.length) {
+          const b = buckets.get("all");
+          b.clones.push(baseEntry);
+          if (!c.missing) {
+            b.sumUp += baseEntry.up;
+            b.sumDown += baseEntry.down;
+          }
+          return;
+        }
+        const isShared = rs.length > 1;
+        rs.forEach(rk => {
+          if (!buckets.has(rk)) {
+            buckets.set(rk, {
+              key: rk,
+              label: rk === "direct" ? "直连落地机" : ("中转·" + rk),
+              flag: "",
+              clones: [],
+              sumUp: 0,
+              sumDown: 0,
+              sharedUp: 0,
+              sharedDown: 0
+            });
+          }
+          const b = buckets.get(rk);
+          b.clones.push(Object.assign({}, baseEntry, { shared: isShared }));
+          if (!c.missing) {
+            if (isShared) {
+              b.sharedUp += baseEntry.up;
+              b.sharedDown += baseEntry.down;
+            } else {
+              b.sumUp += baseEntry.up;
+              b.sumDown += baseEntry.down;
+            }
+          }
+        });
+      });
+
+      return [...buckets.values()];
+    }
 
     const mockExits = [
       { email: "VPS", label: "VPS 默认线路", where: "203.0.113.10 (直连)", enable: true, online: true, lines: true, used: 18.4 * GB, limit: 0, expires: "", country: "US" },
@@ -9202,17 +10780,36 @@ if (MOCK_MODE) {
     let mockClones = qs.get("empty") === "1" ? [] : [
       {
         id: "00000000000000000001",
+        name: "香港办公-主力",
+        baseLine: "VPS",
+        email: "clone-VPS-00000000000000000001",
+        totalGB: 100 * GB,
+        expiryTime: now + 18 * DAY,
+        up: 8.5 * GB,
+        down: 34.2 * GB,
+        enable: true,
+        routes: ["r1"],
+        routeLabels: ["中转·香港"],
+        files: [
+          mkFile("香港办公-主力_clone-VPS-00000000000000000001.yaml"),
+          mkFile("香港办公-主力_clone-VPS-00000000000000000001_分享链接.txt")
+        ]
+      },
+      {
+        id: "00000000000000000002",
         name: "家人-手机",
         baseLine: "US-LA",
-        email: "clone-US-LA-00000000000000000001",
+        email: "clone-US-LA-00000000000000000002",
         totalGB: 100 * GB,
         expiryTime: now + 22 * DAY,
         up: 4.2 * GB,
         down: 20.3 * GB,
         enable: true,
+        routes: ["r1", "r2"],
+        routeLabels: ["中转·香港", "中转·新加坡"],
         files: [
-          mkFile("家人-手机_clone-US-LA-00000000000000000001.yaml"),
-          mkFile("家人-手机_clone-US-LA-00000000000000000001_分享链接.txt")
+          mkFile("家人-手机_clone-US-LA-00000000000000000002.yaml"),
+          mkFile("家人-手机_clone-US-LA-00000000000000000002_分享链接.txt")
         ]
       },
       {
@@ -9226,35 +10823,27 @@ if (MOCK_MODE) {
         down: 0,
         enable: false,
         missing: true,
+        routes: ["r1"],
+        routeLabels: ["中转·香港"],
         files: []
       },
       {
-        id: "00000000000000000002",
-        name: "工作室-备用",
+        id: "00000000000000000003",
+        name: "新加坡备机",
         baseLine: "VPS",
-        email: "clone-VPS-00000000000000000002",
+        email: "clone-VPS-00000000000000000003",
         totalGB: 100 * GB,
         expiryTime: now + 3 * DAY,
         up: 14.7 * GB,
         down: 73.5 * GB,
         enable: true,
-        files: [mkFile("工作室-备用_clone-VPS-00000000000000000002.yaml")]
-      },
-      {
-        id: "00000000000000000003",
-        name: "临时测试",
-        baseLine: "JP-TYO",
-        email: "clone-JP-TYO-00000000000000000003",
-        totalGB: 50 * GB,
-        expiryTime: now - 2 * DAY,
-        up: 2.1 * GB,
-        down: 9.9 * GB,
-        enable: false,
-        files: [mkFile("临时测试_clone-JP-TYO-00000000000000000003.yaml")]
+        routes: ["r2"],
+        routeLabels: ["中转·新加坡"],
+        files: [mkFile("新加坡备机_clone-VPS-00000000000000000003.yaml")]
       },
       {
         id: "00000000000000000004",
-        name: "长期自用-平板",
+        name: "直连测试-平板",
         baseLine: "VPS",
         email: "clone-VPS-00000000000000000004",
         totalGB: 0,
@@ -9262,7 +10851,23 @@ if (MOCK_MODE) {
         up: 6.4 * GB,
         down: 30.4 * GB,
         enable: true,
-        files: [mkFile("长期自用-平板_clone-VPS-00000000000000000004.yaml")]
+        routes: ["direct"],
+        routeLabels: ["直连"],
+        files: [mkFile("直连测试-平板_clone-VPS-00000000000000000004.yaml")]
+      },
+      {
+        id: "00000000000000000006",
+        name: "旧设备-全局克隆",
+        baseLine: "JP-TYO",
+        email: "clone-JP-TYO-00000000000000000006",
+        totalGB: 50 * GB,
+        expiryTime: now - 2 * DAY,
+        up: 2.1 * GB,
+        down: 9.9 * GB,
+        enable: false,
+        routes: [],
+        routeLabels: [],
+        files: [mkFile("旧设备-全局克隆_clone-JP-TYO-00000000000000000006.yaml")]
       }
     ];
 
@@ -9378,7 +10983,7 @@ if (MOCK_MODE) {
     window.__vpstoolMockApi = async function (method, path, body) {
       if (path === "ping") return { ok: true };
       if (path === "license") return { ok: true, licensed: true, machine: "DEMO-MOCK-0001", expires: "" };
-      if (path === "recent") return { ok: true, version: "3.1.0-mock", servers: [{ ip: "203.0.113.10", port: "22", user: "root", os: "Ubuntu 24.04 LTS", saved: true, count: 5, time: Math.floor(now / 1000) }] };
+      if (path === "recent") return { ok: true, version: "3.2.0-mock", servers: [{ ip: "203.0.113.10", port: "22", user: "root", os: "Ubuntu 24.04 LTS", saved: true, count: 5, time: Math.floor(now / 1000) }] };
       if (path === "settings") return { ok: true, settings: st.settings };
       if (path === "conn/status") return { ok: true, state: "connected", server: "root@203.0.113.10" };
       if (path === "open") return { ok: true };
@@ -9405,7 +11010,25 @@ if (MOCK_MODE) {
         const email = "clone-" + (body.baseLine || "VPS") + "-" + id;
         const fname = (body.name || id) + "_" + email + ".yaml";
         const sname = (body.name || id) + "_" + email + "_分享链接.txt";
-        mockFiles[fname] = "mixed-port: 7890\n# 克隆配置 " + body.name + "\nproxies:\n  - name: \"🇭🇰 中转·香港-Reality-443\"\n    server: 203.0.113.20\n    port: 443\n";
+        let routes = Array.isArray(body.routes) ? [...new Set(body.routes.filter(Boolean))] : [];
+        if (body.fallbackDirect && routes.length > 0 && !routes.includes("direct")) {
+          routes = [...routes, "direct"];
+        }
+        const routeLabels = mockRouteLabelsFor(routes);
+        const mode = body.mode === "cn-direct" ? "cn-direct" : "global";
+        const hardened = !!body.hardened;
+        const proxyLines = (routes.length ? routes : mockRelays.map(r => r.id).concat(["direct"])).map(rk => {
+          if (rk === "direct") return '  - name: "🇺🇸 直连·落地-Reality-443"\n    type: vless\n    server: 203.0.113.10\n    port: 443';
+          const rl = mockRelays.find(r => r.id === rk);
+          const nm = rl ? ((rl.flag ? rl.flag + " " : "") + "中转·" + rl.name + "-Reality-" + (rl.ports && rl.ports.tcp443 || 443)) : ("中转·" + rk);
+          const srv = rl ? rl.relayIP : "203.0.113.20";
+          const port = rl && rl.ports && rl.ports.tcp443 ? rl.ports.tcp443 : 443;
+          return '  - name: "' + nm + '"\n    type: vless\n    server: ' + srv + '\n    port: ' + port;
+        }).join("\n");
+        const hardYaml = hardened
+          ? "ipv6: false\ntun:\n  enable: true\n  stack: mixed\n  auto-route: true\n  strict-route: true\n  auto-detect-interface: true\ndns:\n  enable: true\n  enhanced-mode: fake-ip\n  nameserver:\n    - https://1.1.1.1/dns-query\n"
+          : "";
+        mockFiles[fname] = "mixed-port: 7890\n# 克隆配置 " + body.name + " (mode=" + mode + (hardened ? ", hardened" : "") + ")\n" + hardYaml + "proxies:\n" + proxyLines + "\n";
         mockFiles[sname] = "vless://00000000-0000-0000-0000-0000000000" + seq + "@203.0.113.20:443?security=reality&support-x25519mlkem768=1#" + encodeURIComponent(body.name || id);
         const item = {
           id,
@@ -9417,6 +11040,8 @@ if (MOCK_MODE) {
           up: 0,
           down: 0,
           enable: true,
+          routes,
+          routeLabels,
           files: [mkFile(fname), mkFile(sname)]
         };
         mockClones = [item, ...mockClones];
@@ -9496,11 +11121,13 @@ if (MOCK_MODE) {
         return {
           ok: true,
           landing: { ip: "203.0.113.10", ready: true },
-          relays: [{
-            id: "r1", name: "香港", relayIP: "203.0.113.20", relaySSHPort: "22", relayUser: "root",
-            country: "HK", flag: "🇭🇰", ports: { tcp443: 443, udp8443: 8443, udp443: 443 },
-            landingIP: "203.0.113.10", created: Math.floor(now / 1000), saved: true
-          }]
+          relays: mockRelays
+        };
+      }
+      if (path === "relay/usage") {
+        return {
+          ok: true,
+          machines: buildMockRelayUsage()
         };
       }
       if (path === "relay/check" || path === "doctor") {
