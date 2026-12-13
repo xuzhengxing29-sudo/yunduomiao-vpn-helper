@@ -59,6 +59,7 @@ func fetchAirport(ctx context.Context, raw string) ([]map[string]any, error) {
 	if err != nil || req.URL.Hostname() == "" || req.URL.User != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
 		return nil, errors.New("请填写有效的 HTTP 或 HTTPS 订阅链接")
 	}
+	registerSecrets(raw)
 	req.Header.Set("User-Agent", "clash.meta")
 	resp, err := airportHTTP.Do(req)
 	if err != nil {
@@ -169,7 +170,9 @@ var (
 		"france": "FR", "canada": "CA", "australia": "AU", "russia": "RU", "india": "IN", "thailand": "TH",
 		"vietnam": "VN", "malaysia": "MY", "philippines": "PH", "indonesia": "ID", "turkey": "TR", "brazil": "BR",
 		"netherlands": "NL", "switzerland": "CH", "sweden": "SE", "china": "CN", "macau": "MO", "macao": "MO",
-		"澳门": "MO", "澳門": "MO", "臺灣": "TW", "台灣": "TW", "韓國": "KR", "美國": "US", "英國": "GB",
+	}
+	airportChineseAliases = []struct{ keyword, code string }{
+		{"澳门", "MO"}, {"澳門", "MO"}, {"臺灣", "TW"}, {"台灣", "TW"}, {"韓國", "KR"}, {"美國", "US"}, {"英國", "GB"},
 	}
 )
 
@@ -182,21 +185,24 @@ func airportRegion(name string) string {
 			return item.code
 		}
 	}
-	words := " " + strings.Join(airportWords.FindAllString(strings.ToLower(name), -1), " ") + " "
-	region, first := "", len(name)+len(words)
-	for keyword, code := range airportRegions {
-		index := strings.Index(words, " "+keyword+" ")
-		if keyword[0] >= utf8.RuneSelf {
-			index = strings.Index(name, keyword)
-		}
-		if index >= 0 && index < first {
-			region, first = code, index
+	for _, alias := range airportChineseAliases {
+		if strings.Contains(name, alias.keyword) {
+			return alias.code
 		}
 	}
-	if region != "" {
-		return region
+	words := airportWords.FindAllString(strings.ToLower(name), -1)
+	for index, word := range words {
+		if index+1 < len(words) {
+			if code := airportRegions[word+" "+words[index+1]]; code != "" {
+				return code
+			}
+		}
+		if code := airportRegions[word]; code != "" {
+			return code
+		}
 	}
-	for _, word := range strings.Fields(strings.ToUpper(words)) {
+	for _, word := range words {
+		word = strings.ToUpper(word)
 		if code := codeAlias[word]; code != "" {
 			return code
 		}
@@ -306,7 +312,17 @@ func airportTransport(proxy map[string]any, network, host, path, service string)
 		}
 		proxy["grpc-opts"] = map[string]any{"grpc-service-name": service}
 	case "h2":
-		proxy["h2-opts"] = map[string]any{"path": path, "host": strings.Split(host, ",")}
+		opts := map[string]any{"path": path}
+		var hosts []string
+		for item := range strings.SplitSeq(host, ",") {
+			if value := strings.TrimSpace(item); value != "" {
+				hosts = append(hosts, value)
+			}
+		}
+		if len(hosts) > 0 {
+			opts["host"] = hosts
+		}
+		proxy["h2-opts"] = opts
 	}
 }
 
@@ -407,17 +423,19 @@ func (record *airportRecord) populate(ctx context.Context, fileText string) erro
 			return err
 		}
 		source, _ := url.Parse(record.URL)
-		secrets = append(secrets, source.Hostname(), source.Fragment)
-		for _, segment := range strings.Split(source.Path, "/") {
-			if len(segment) >= 8 {
-				secrets = append(secrets, segment)
+		addSecret := func(value string) {
+			if utf8.RuneCountInString(value) >= 8 {
+				secrets = append(secrets, value)
 			}
 		}
-		for key, values := range source.Query() {
+		addSecret(source.Hostname())
+		addSecret(source.Fragment)
+		for segment := range strings.SplitSeq(source.Path, "/") {
+			addSecret(segment)
+		}
+		for _, values := range source.Query() {
 			for _, value := range values {
-				if len(value) >= 8 || airportSensitiveLabel.MatchString(key+"=") {
-					secrets = append(secrets, value)
-				}
+				addSecret(value)
 			}
 		}
 	} else {
@@ -650,11 +668,12 @@ func (app *App) apiAirportRefresh(w http.ResponseWriter, req *http.Request) {
 }
 
 const (
-	airportGroup      = "机场跳板"
-	airportProvider   = "机场订阅"
-	airportTestURL    = "https://www.gstatic.com/generate_204"
-	airportUDPWarning = "Hy2 走 UDP，需要机场节点支持 UDP，否则建议用 Reality（TCP）线路"
-	airportURLWarning = "生成的配置文件里含有机场订阅链接，请勿分享给他人"
+	airportGroup        = "机场跳板"
+	airportProvider     = "机场订阅"
+	airportTestURL      = "https://www.gstatic.com/generate_204"
+	airportUDPWarning   = "Hy2 走 UDP，需要机场节点支持 UDP，否则建议用 Reality（TCP）线路"
+	airportNoUDPWarning = "所选机场节点均不支持 UDP，Hy2 经机场线路无法使用，已排在直连线路之后"
+	airportURLWarning   = "生成的配置文件里含有机场订阅链接，请勿分享给他人"
 )
 
 type airportBuildRequest struct {
@@ -664,7 +683,12 @@ type airportBuildRequest struct {
 	Region    string   `json:"region"`
 }
 
-func (input airportBuildRequest) selectNodes(nodes []airportNode) ([]string, error) {
+type airportSelection struct {
+	names       []string
+	supportsUDP bool
+}
+
+func (input airportBuildRequest) selectNodes(nodes []airportNode) (airportSelection, error) {
 	wanted := map[string]bool{}
 	region := strings.ToUpper(strings.TrimSpace(input.Region))
 	switch input.Mode {
@@ -677,40 +701,48 @@ func (input airportBuildRequest) selectNodes(nodes []airportNode) ([]string, err
 			region = code
 		}
 		if region == "" {
-			return nil, errors.New("请选择机场地区")
+			return airportSelection{}, errors.New("请选择机场地区")
 		}
 	case "auto":
 	default:
-		return nil, errors.New("请选择有效的机场跳板模式")
+		return airportSelection{}, errors.New("请选择有效的机场跳板模式")
 	}
-	var names []string
+	var selected airportSelection
 	for _, node := range nodes {
 		if input.Mode == "auto" || input.Mode == "region" && node.Region == region || input.Mode == "nodes" && wanted[node.Name] {
-			names = append(names, node.Name)
+			selected.names = append(selected.names, node.Name)
+			selected.supportsUDP = selected.supportsUDP || node.UDP
 		}
 	}
-	if len(names) == 0 || input.Mode == "nodes" && len(wanted) != len(names) {
-		return nil, errors.New("未找到所选机场节点，请刷新列表后重新选择")
+	if len(selected.names) == 0 || input.Mode == "nodes" && len(wanted) != len(selected.names) {
+		return airportSelection{}, errors.New("未找到所选机场节点，请刷新列表后重新选择")
 	}
-	return names, nil
+	return selected, nil
 }
 
-func airportJump(record airportRecord, mode string, names []string) (map[string]any, []map[string]any, map[string]any) {
+func airportJump(record airportRecord, mode string, names []string, used map[string]bool) (map[string]any, []map[string]any, map[string]any) {
 	jump := map[string]any{"name": airportGroup, "type": "select"}
 	if mode == "auto" {
 		jump["type"], jump["url"], jump["interval"] = "url-test", airportTestURL, 300
 	}
 	if record.URL != "" {
+		prefix := "机场·"
+		for name := range used {
+			for strings.HasPrefix(name, prefix) {
+				prefix += "·"
+			}
+		}
 		jump["use"] = []string{airportProvider}
 		if mode != "auto" {
 			escaped := make([]string, 0, len(names))
 			for _, name := range names {
-				escaped = append(escaped, strings.ReplaceAll(regexp.QuoteMeta(name), "`", `\x60`))
+				escaped = append(escaped, strings.ReplaceAll(regexp.QuoteMeta(prefix+name), "`", `\x60`))
 			}
 			jump["filter"] = "^(" + strings.Join(escaped, "|") + ")$"
 		}
 		provider := map[string]any{
 			"type": "http", "url": record.URL, "interval": 3600, "size-limit": airportLimit,
+			"override":     map[string]string{"additional-prefix": prefix},
 			"header":       map[string][]string{"User-Agent": {"clash.meta"}},
 			"health-check": map[string]any{"enable": true, "url": airportTestURL, "interval": 300},
 		}
@@ -721,28 +753,33 @@ func airportJump(record airportRecord, mode string, names []string) (map[string]
 		wanted[name] = true
 	}
 	var inline []map[string]any
+	var references []string
 	for _, proxy := range record.Proxies {
-		if wanted[getStr(proxy, "name")] {
-			node := maps.Clone(proxy)
-			delete(node, "dialer-proxy")
-			inline = append(inline, node)
+		original := getStr(proxy, "name")
+		if !wanted[original] {
+			continue
 		}
+		name := original
+		if used[name] {
+			for index := 2; used[name] || wanted[name]; index++ {
+				name = fmt.Sprintf("%s (%d)", original, index)
+			}
+		}
+		used[name] = true
+		node := maps.Clone(proxy)
+		node["name"] = name
+		delete(node, "dialer-proxy")
+		inline = append(inline, node)
+		references = append(references, name)
 	}
-	jump["proxies"] = names
+	jump["proxies"] = references
 	return jump, inline, nil
 }
 
-func buildAirportClash(lines []lineInfo, china bool, record airportRecord, mode string, names []string) ([]byte, bool, error) {
-	jump, proxies, providers := airportJump(record, mode, names)
+func buildAirportClash(lines []lineInfo, china bool, record airportRecord, mode string, selected airportSelection) ([]byte, bool, error) {
 	used := map[string]bool{airportGroup: true, "PROXY": true, "DIRECT": true, "REJECT": true, "GLOBAL": true, "PASS": true, "REJECT-DROP": true}
-	for _, proxy := range proxies {
-		name := getStr(proxy, "name")
-		if used[name] {
-			return nil, false, errors.New("机场节点与代理组或内置策略重名，请修改节点名称")
-		}
-		used[name] = true
-	}
-	var chained, direct []string
+	var landing []map[string]any
+	var chained, direct, unsupported []string
 	hasHy2 := false
 	for _, line := range lines {
 		var block []map[string]any
@@ -751,18 +788,24 @@ func buildAirportClash(lines []lineInfo, china bool, record airportRecord, mode 
 		}
 		name := line.Name + " · 经机场"
 		if used[line.Name] || used[name] {
-			return nil, false, errors.New("落地线路或机场节点重名，请修改名称")
+			return nil, false, errors.New("落地线路重名，请修改名称")
 		}
 		used[line.Name], used[name] = true, true
-		hasHy2 = hasHy2 || block[0]["type"] == "hysteria2"
+		isHy2 := block[0]["type"] == "hysteria2"
+		hasHy2 = hasHy2 || isHy2
 		via := maps.Clone(block[0])
 		via["name"], via["dialer-proxy"] = name, airportGroup
-		proxies = append(proxies, via, block[0])
-		chained = append(chained, name)
+		landing = append(landing, via, block[0])
+		if isHy2 && !selected.supportsUDP {
+			unsupported = append(unsupported, name)
+		} else {
+			chained = append(chained, name)
+		}
 		direct = append(direct, line.Name)
 	}
-	mainGroup := map[string]any{"name": "PROXY", "type": "select", "proxies": append(chained, direct...)}
-	config := map[string]any{"proxies": proxies, "proxy-groups": []map[string]any{mainGroup, jump}}
+	jump, inline, providers := airportJump(record, mode, selected.names, used)
+	mainGroup := map[string]any{"name": "PROXY", "type": "select", "proxies": slices.Concat(chained, direct, unsupported)}
+	config := map[string]any{"proxies": append(inline, landing...), "proxy-groups": []map[string]any{mainGroup, jump}}
 	if providers != nil {
 		config["proxy-providers"] = providers
 	}
@@ -777,6 +820,9 @@ func buildAirportClash(lines []lineInfo, china bool, record airportRecord, mode 
 	var output strings.Builder
 	if hasHy2 {
 		output.WriteString("# " + airportUDPWarning + "\n")
+		if !selected.supportsUDP {
+			output.WriteString("# " + airportNoUDPWarning + "\n")
+		}
 	}
 	output.WriteString(clashHeader + dns + "\n")
 	output.Write(body)
@@ -799,7 +845,7 @@ func (app *App) apiAirportBuild(w http.ResponseWriter, req *http.Request) {
 		fail(w, err)
 		return
 	}
-	names, err := input.selectNodes(record.Summary.Nodes)
+	selected, err := input.selectNodes(record.Summary.Nodes)
 	if err != nil {
 		fail(w, err)
 		return
@@ -846,13 +892,16 @@ func (app *App) apiAirportBuild(w http.ResponseWriter, req *http.Request) {
 		if len(landing.Lines) == 0 {
 			continue
 		}
-		data, hy2, err := buildAirportClash(landing.Lines, china, record, input.Mode, names)
+		data, hy2, err := buildAirportClash(landing.Lines, china, record, input.Mode, selected)
 		if err != nil {
 			fail(w, err)
 			return
 		}
 		if hy2 && !slices.Contains(warnings, airportUDPWarning) {
 			warnings = append(warnings, airportUDPWarning)
+			if !selected.supportsUDP {
+				warnings = append(warnings, airportNoUDPWarning)
+			}
 		}
 		base := sanitize(stripFlag(landing.Label))
 		if base == "" || airportSensitiveLabel.MatchString(landing.Label) {

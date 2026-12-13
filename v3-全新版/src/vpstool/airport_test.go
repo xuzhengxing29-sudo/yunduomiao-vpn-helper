@@ -236,6 +236,45 @@ func TestAirportBadSubscription(t *testing.T) {
 	}
 }
 
+func TestAirportShortSecrets(t *testing.T) {
+	airportTestStore(t)
+	app := &App{}
+	secret := randHex(4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		io.WriteString(w, airportFixture)
+	}))
+	defer server.Close()
+	raw := server.URL + "/sub?token=1&password=a&secret=Japan&key=" + secret + "#02"
+	result := callAirport(t, app.apiAirportImport, map[string]string{"name": "Japan 1", "url": raw}, server.URL, "token=", secret)
+	if !result.OK || result.Airport.Name != "Japan 1" || len(result.Airport.Nodes) != 2 || result.Airport.Nodes[1].Name != "Japan-02" {
+		t.Fatal("短参数或片段误伤了正常名称")
+	}
+	if !slices.Contains(allKnownSecrets(), raw) {
+		t.Fatal("未登记完整订阅链接")
+	}
+	record := airportRecord{URL: raw, Summary: airportSummary{Name: "入口" + secret}}
+	if err := record.populate(t.Context(), ""); err != nil || record.Summary.Name != "***" {
+		t.Fatal("未屏蔽八字符敏感值")
+	}
+}
+
+func TestAirportH2Hosts(t *testing.T) {
+	for _, host := range []string{"", " , ", "example.com, ,cdn.example.com"} {
+		proxy := airportLink("vless://dummy-id@example.com:443?type=h2&path=/demo&host=" + host)
+		opts := asObj(proxy["h2-opts"])
+		if opts["path"] != "/demo" {
+			t.Fatal("h2 路径丢失")
+		}
+		if !strings.Contains(host, "example.com") {
+			if _, exists := opts["host"]; exists {
+				t.Error("空主机列表不应写入 host")
+			}
+		} else if hosts, ok := opts["host"].([]string); !ok || !slices.Equal(hosts, []string{"example.com", "cdn.example.com"}) {
+			t.Error("h2 主机列表应保留非空条目")
+		}
+	}
+}
+
 func TestAirportSourceAndRegion(t *testing.T) {
 	secret := randHex(10)
 	raw := fmt.Sprintf("https://%s@example.com/%s?token=%s#%s", secret, secret, secret, secret)
@@ -245,6 +284,11 @@ func TestAirportSourceAndRegion(t *testing.T) {
 	for name, want := range map[string]string{"高速 🇰🇷 01": "KR", "香港 02": "HK", "London 01": "GB", "United States": "US", "sg01": "SG", "HKG-1": "HK", "unknown": ""} {
 		if got := airportRegion(name); got != want {
 			t.Errorf("%s: %s != %s", name, got, want)
+		}
+	}
+	for name, want := range map[string]string{"澳門 Japan": "MO", "Japan 臺灣": "TW", "🇭🇰 Japan 美國": "HK", "London Tokyo": "GB", "United-States London": "US", "UK New York": "US"} {
+		if got := airportRegion(name); got != want {
+			t.Errorf("多地区优先级错误 %s: %s != %s", name, got, want)
 		}
 	}
 }
@@ -309,10 +353,27 @@ func TestAirportBuild(t *testing.T) {
 				for _, proxy := range config.Proxies {
 					byName[getStr(proxy, "name")] = proxy
 				}
-				for index, name := range main.Proxies[:3] {
+				noUDP := mode == "region"
+				if slices.Contains(reply.Warnings, airportNoUDPWarning) != noUDP || strings.Contains(string(data), "# "+airportNoUDPWarning) != noUDP {
+					t.Fatal("未根据所选节点的 UDP 能力给出警告")
+				}
+				wantOrder := []string{"hysteria2", "hysteria2", "vless", "direct", "direct", "direct"}
+				if noUDP {
+					wantOrder = []string{"vless", "direct", "direct", "direct", "hysteria2", "hysteria2"}
+				}
+				for index, name := range main.Proxies {
 					via := byName[name]
-					directName := main.Proxies[index+3]
+					if wantOrder[index] == "direct" {
+						if via == nil || via["dialer-proxy"] != nil {
+							t.Fatal("直连兜底顺序错误")
+						}
+						continue
+					}
+					directName := strings.TrimSuffix(name, " · 经机场")
 					direct := byName[directName]
+					if via["type"] != wantOrder[index] || !slices.Contains(main.Proxies, directName) {
+						t.Fatal("经机场线路顺序错误或直连兜底缺失")
+					}
 					if via["dialer-proxy"] != jump.Name || direct["dialer-proxy"] != nil || !strings.Contains(name, "经机场") || strings.Contains(directName, "经机场") || via["server"] != sess.info.IP || direct["server"] != sess.info.IP || via["port"] != direct["port"] || via["type"] != direct["type"] {
 						t.Error("链式线路和直连兜底不匹配")
 					}
@@ -332,12 +393,16 @@ func TestAirportBuild(t *testing.T) {
 				}
 				if online {
 					provider := config.Providers[airportProvider]
+					prefix := getStr(asObj(provider["override"]), "additional-prefix")
+					if prefix != "机场·" {
+						t.Fatal("订阅节点缺少前缀")
+					}
 					if len(config.Proxies) != 6 || !slices.Equal(jump.Use, []string{airportProvider}) || provider["url"] != raw || provider["type"] != "http" || provider["interval"] == nil || asObj(provider["health-check"])["enable"] != true || strings.Count(string(data), secret) != 1 {
 						t.Fatal("订阅引用配置错误")
 					}
 					if mode != "auto" {
 						filter, err := regexp.Compile(jump.Filter)
-						if err != nil || !filter.MatchString(wanted[0]) || filter.MatchString(wanted[0]+"extra") || filter.MatchString("🇭🇰 香港x111") || filter.MatchString("Japan-02") != (mode == "region") {
+						if err != nil || !filter.MatchString(prefix+wanted[0]) || filter.MatchString(wanted[0]) || filter.MatchString(prefix+wanted[0]+"extra") || filter.MatchString(prefix+"🇭🇰 香港x111") || filter.MatchString(prefix+"Japan-02") != (mode == "region") {
 							t.Fatal("节点名称未精确匹配")
 						}
 					}
@@ -362,6 +427,82 @@ func TestAirportBuild(t *testing.T) {
 	}
 }
 
+func TestAirportOnlyHy2WithoutUDP(t *testing.T) {
+	var record airportRecord
+	if err := record.populate(t.Context(), airportFixture); err != nil {
+		t.Fatal(err)
+	}
+	input := airportBuildRequest{Mode: "nodes", Nodes: []string{"Japan-02"}}
+	selected, err := input.selectNodes(record.Summary.Nodes)
+	if err != nil || selected.supportsUDP {
+		t.Fatal("手选节点不应继承未选节点的 UDP 能力")
+	}
+	lines := buildEndpointLines(PClient{}, []Inbound{{Protocol: "hysteria", Port: 443, Enable: true}}, "203.0.113.21", "出口", nil)
+	data, hy2, err := buildAirportClash(lines, false, record, input.Mode, selected)
+	var config airportConfig
+	if err != nil || !hy2 || yaml.Unmarshal(data, &config) != nil || len(config.Groups) != 2 || !slices.Equal(config.Groups[0].Proxies, []string{"出口-Hy2-443", "出口-Hy2-443 · 经机场"}) {
+		t.Fatal("仅有 Hy2 且无 UDP 时应优先使用直连兜底")
+	}
+}
+
+func TestAirportNameConflicts(t *testing.T) {
+	lines := buildEndpointLines(PClient{}, []Inbound{{Protocol: "vless", Port: 443, Enable: true, Stream: json.RawMessage(`{"security":"reality"}`)}}, "203.0.113.21", "机场·出口", nil)
+	landing := lines[0].Name
+	via := landing + " · 经机场"
+	names := []string{"PROXY", "PROXY (2)", "DIRECT", airportGroup, landing, via, "出口-Reality-443"}
+	var body strings.Builder
+	body.WriteString("proxies:\n")
+	for _, name := range names {
+		fmt.Fprintf(&body, "  - {name: %q, type: trojan, server: example.com, port: 443, password: dummy}\n", name)
+	}
+	var record airportRecord
+	if err := record.populate(t.Context(), body.String()); err != nil {
+		t.Fatal(err)
+	}
+	input := airportBuildRequest{Mode: "nodes", Nodes: names}
+	selected, err := input.selectNodes(record.Summary.Nodes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, online := range []bool{false, true} {
+		if online {
+			record.URL = "https://example.com/fixture"
+			record.Proxies = nil
+		}
+		data, _, err := buildAirportClash(lines, false, record, input.Mode, selected)
+		var config airportConfig
+		if err != nil || yaml.Unmarshal(data, &config) != nil || len(config.Groups) != 2 {
+			t.Fatalf("重名时生成配置失败: %v", err)
+		}
+		main, jump := config.Groups[0], config.Groups[1]
+		if !slices.Equal(main.Proxies, []string{via, landing}) || jump.Name != airportGroup {
+			t.Fatal("不应更改落地线路和组名")
+		}
+		if online {
+			prefix := getStr(asObj(config.Providers[airportProvider]["override"]), "additional-prefix")
+			filter, err := regexp.Compile(jump.Filter)
+			if err != nil || prefix == "" || strings.HasPrefix(landing, prefix) {
+				t.Fatal("订阅前缀与落地线路冲突")
+			}
+			for _, name := range names {
+				if !filter.MatchString(prefix + name) {
+					t.Fatal("过滤器没有匹配改名后的订阅节点")
+				}
+			}
+			continue
+		}
+		want := []string{"PROXY (3)", "PROXY (2)", "DIRECT (2)", airportGroup + " (2)", landing + " (2)", via + " (2)", "出口-Reality-443"}
+		if !slices.Equal(jump.Proxies, want) || len(config.Proxies) != len(names)+2 {
+			t.Fatal("内联节点与分组引用未同步去重")
+		}
+		for index, name := range want {
+			if config.Proxies[index]["name"] != name || record.Proxies[index]["name"] != names[index] || selected.names[index] != names[index] {
+				t.Fatal("应仅重命名导出副本，不应污染原节点和下一个出口")
+			}
+		}
+	}
+}
+
 func TestAirportRealityHybrid(t *testing.T) {
 	for _, body := range []string{
 		"vless://dummy-id@example.com:443?security=reality&pbk=sample-key&sid=1234&support-x25519mlkem768=1#JP-1",
@@ -379,7 +520,7 @@ func TestAirportRealityHybrid(t *testing.T) {
 			t.Fatal(err)
 		}
 		lines := buildEndpointLines(PClient{}, []Inbound{{Protocol: "vless", Port: 443, Enable: true, Stream: json.RawMessage(`{"security":"reality"}`)}}, "203.0.113.21", "出口", nil)
-		data, hy2, err := buildAirportClash(lines, true, record, "auto", []string{"JP-1"})
+		data, hy2, err := buildAirportClash(lines, true, record, "auto", airportSelection{names: []string{"JP-1"}})
 		var config airportConfig
 		if err != nil || hy2 || yaml.Unmarshal(data, &config) != nil || len(config.Proxies) != 3 || !slices.Contains(config.Rules, "MATCH,DIRECT") || strings.Contains(string(data), airportUDPWarning) {
 			t.Fatal("Reality 回国配置生成失败")
