@@ -96,7 +96,14 @@ func (relay Relay) validate() error {
 	return nil
 }
 
-func relayPath() string { return filepath.Join(exeDir(), "中转.json") }
+var relayStorePath string
+
+func relayPath() string {
+	if relayStorePath != "" {
+		return relayStorePath
+	}
+	return filepath.Join(exeDir(), "中转.json")
+}
 
 func loadRelays() ([]Relay, error) {
 	data, err := os.ReadFile(relayPath())
