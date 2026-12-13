@@ -62,6 +62,7 @@ type cloneFile struct {
 
 type cloneView struct {
 	cloneRecord
+	Mode        string      `json:"mode"`
 	Routes      []string    `json:"routes"`
 	RouteLabels []string    `json:"routeLabels"`
 	Up          int64       `json:"up"`
@@ -205,7 +206,7 @@ func (record cloneRecord) view(client PClient, dir string, relays []Relay) clone
 	if client.Email != "" {
 		record.TotalGB, record.ExpiryTime = client.TotalGB, client.ExpiryTime
 	}
-	result := cloneView{cloneRecord: record, Routes: slices.Clone(record.Routes), RouteLabels: record.routeLabels(relays),
+	result := cloneView{cloneRecord: record, Mode: record.Mode, Routes: slices.Clone(record.Routes), RouteLabels: record.routeLabels(relays),
 		Up: client.Up, Down: client.Down, Enable: client.Enable, Missing: client.Email == "", Files: []cloneFile{}}
 	if result.Routes == nil {
 		result.Routes = []string{}
@@ -338,11 +339,10 @@ func planCloneRouting(panel *Panel, record cloneRecord, add bool) (*cloneRouteCh
 	return &cloneRouteChange{config: config, testURL: testURL, before: rules, updated: kept}, nil
 }
 
-func addClone(panel *Panel, sess *session, record cloneRecord, base PClient, change *cloneRouteChange, relays []Relay) (cloneView, bool, error) {
-	var empty cloneView
+func preflightClone(panel *Panel, record cloneRecord, base *PClient, landing string, relays []Relay) ([]Inbound, error) {
 	inbounds, err := panel.Inbounds()
 	if err != nil {
-		return empty, false, err
+		return nil, err
 	}
 	if len(base.InboundIDs) == 0 {
 		for _, inbound := range inbounds {
@@ -356,13 +356,16 @@ func addClone(panel *Panel, sess *session, record cloneRecord, base PClient, cha
 		}
 	}
 	if len(base.InboundIDs) == 0 {
-		return empty, false, errors.New("无法确认原线路关联的入站")
+		return nil, errors.New("无法确认原线路关联的入站")
 	}
-	if record.custom() {
-		if _, err := cloneLines(record, base, inbounds, sess.info.IP, relays); err != nil {
-			return empty, false, err
-		}
+	if _, err := cloneLines(record, *base, inbounds, landing, relays); err != nil {
+		return nil, err
 	}
+	return inbounds, nil
+}
+
+func addClone(panel *Panel, sess *session, record cloneRecord, base PClient, change *cloneRouteChange, relays []Relay, inbounds []Inbound) (cloneView, bool, error) {
+	var empty cloneView
 	comment := record.Name
 	if strings.HasSuffix(base.Comment, "[CN]") {
 		comment += "[CN]"
@@ -454,13 +457,67 @@ func (app *App) cloneHandler(action string) http.HandlerFunc {
 	}
 }
 
-func runClone(panel *Panel, sess *session, action string, req cloneRequest, path string) (map[string]any, error) {
+func loadCloneStore(path, landing string) (map[string][]cloneRecord, error) {
 	all := map[string][]cloneRecord{}
 	data, err := os.ReadFile(path)
 	if !errors.Is(err, os.ErrNotExist) && (err != nil || json.Unmarshal(data, &all) != nil || all == nil) {
 		return nil, errors.New("无法读取克隆.json，已停止操作")
 	}
+	for index, record := range all[landing] {
+		if !record.valid() {
+			return nil, errors.New("克隆记录无效，已停止操作")
+		}
+		if !record.Hardened {
+			all[landing][index].Mode = ""
+		}
+	}
+	return all, nil
+}
+
+func excludeRoutedClones(clients []PClient, landing string) ([]PClient, error) {
+	all, err := loadCloneStore(cloneStorePath(), landing)
+	if err != nil {
+		return nil, err
+	}
+	excluded := make(map[string]bool)
+	for _, record := range all[landing] {
+		if len(record.Routes) != 0 {
+			excluded[record.Email] = true
+		}
+	}
+	return slices.DeleteFunc(clients, func(client PClient) bool { return excluded[client.Email] }), nil
+}
+
+func (record cloneRecord) removeConfigs(dir string) error {
+	var paths []string
+	if record.custom() {
+		paths = record.paths(dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.New("无法读取克隆输出目录")
+	}
+	suffix := "_" + record.Email
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.Type().IsRegular() && (strings.HasSuffix(name, suffix+".yaml") || strings.HasSuffix(name, suffix+"_分享链接.txt")) {
+			paths = append(paths, filepath.Join(dir, name))
+		}
+	}
+	for _, file := range paths {
+		if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("清理克隆配置失败：%s", filepath.Base(file))
+		}
+	}
+	return nil
+}
+
+func runClone(panel *Panel, sess *session, action string, req cloneRequest, path string) (map[string]any, error) {
 	landing := sess.info.IP
+	all, err := loadCloneStore(path, landing)
+	if err != nil {
+		return nil, err
+	}
 	records := all[landing]
 	save := func(updated []cloneRecord) error {
 		all[landing] = updated
@@ -488,9 +545,6 @@ func runClone(panel *Panel, sess *session, action string, req cloneRequest, path
 		}
 	}
 	for index, record := range records {
-		if !record.valid() {
-			return nil, errors.New("克隆记录无效，已停止操作")
-		}
 		if action == "list" {
 			views = append(views, record.view(clients[record.Email], sess.outDir, relays))
 		}
@@ -515,6 +569,9 @@ func runClone(panel *Panel, sess *session, action string, req cloneRequest, path
 		if !ok {
 			return nil, errors.New("未找到原线路")
 		}
+		if req.Hardened && strings.Contains(base.Comment, "[CN]") {
+			return nil, errors.New("回国线路不支持防泄露模板，请关闭防泄露后生成")
+		}
 		record := cloneRecord{ID: randHex(10), Name: strings.TrimSpace(req.Name), BaseLine: base.Email}
 		record.Email = record.email()
 		if !record.valid() || strings.Contains(record.Name, "~") || clients[record.Email].Email != "" {
@@ -525,6 +582,10 @@ func runClone(panel *Panel, sess *session, action string, req cloneRequest, path
 		}
 		record.TotalGB, _ = fields["totalGB"].(int64)
 		record.ExpiryTime, _ = fields["expiryTime"].(int64)
+		inbounds, err := preflightClone(panel, record, &base, landing, relays)
+		if err != nil {
+			return nil, err
+		}
 		change, err := planCloneRouting(panel, record, true)
 		if err != nil {
 			return nil, err
@@ -535,7 +596,7 @@ func runClone(panel *Panel, sess *session, action string, req cloneRequest, path
 		if err := save(append(records, record)); err != nil {
 			return nil, err
 		}
-		view, attempted, err := addClone(panel, sess, record, base, change, relays)
+		view, attempted, err := addClone(panel, sess, record, base, change, relays, inbounds)
 		if err != nil {
 			if attempted {
 				current, readErr := cloneClients(panel)
@@ -609,10 +670,8 @@ func runClone(panel *Panel, sess *session, action string, req cloneRequest, path
 				return nil, errors.Join(err, change.rollback(panel))
 			}
 		}
-		for _, file := range record.paths(sess.outDir) {
-			if err := os.Remove(file); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, fmt.Errorf("清理克隆配置失败：%s", filepath.Base(file))
-			}
+		if err := record.removeConfigs(sess.outDir); err != nil {
+			return nil, err
 		}
 		return result, save(slices.Delete(records, selected, selected+1))
 	default:
@@ -674,12 +733,15 @@ func (record cloneRecord) routeLabels(relays []Relay) []string {
 // applyRoutes 校验 routes/fallbackDirect/hardened/mode 并写入新克隆记录。
 // routes 为空时保持旧行为（全部中转在前、直连兜底在后），此时 fallbackDirect 无意义，不保存。
 func (req cloneRequest) applyRoutes(record *cloneRecord, relays []Relay, landing string) error {
-	mode := strings.TrimSpace(req.Mode)
-	if mode == "" {
-		mode = hardenedModeGlobal
-	}
-	if mode != hardenedModeGlobal && mode != hardenedModeCNDirect {
-		return errors.New("分流模式只能是 global（全局）或 cn-direct（国内直连）")
+	var mode string
+	if req.Hardened {
+		mode = strings.TrimSpace(req.Mode)
+		if mode == "" {
+			mode = hardenedModeGlobal
+		}
+		if mode != hardenedModeGlobal && mode != hardenedModeCNDirect {
+			return errors.New("分流模式只能是 global（全局）或 cn-direct（国内直连）")
+		}
 	}
 	routes := uniqueRoutes(req.Routes)
 	for _, route := range routes {
@@ -823,26 +885,26 @@ func checkCloneClash(content string, lines []lineInfo, record cloneRecord) error
 			DNSHijack           []string `yaml:"dns-hijack"`
 		} `yaml:"tun"`
 		DNS struct {
-			Enable            bool     `yaml:"enable"`
-			IPv6              *bool    `yaml:"ipv6"`
-			EnhancedMode      string   `yaml:"enhanced-mode"`
-			RespectRules      bool     `yaml:"respect-rules"`
-			DefaultNameserver []string `yaml:"default-nameserver"`
-			ProxyServerNS     []string `yaml:"proxy-server-nameserver"`
-			Nameserver        []string `yaml:"nameserver"`
-			Fallback          []string `yaml:"fallback"`
-			NameserverPolicy  any      `yaml:"nameserver-policy"`
+			Enable            bool           `yaml:"enable"`
+			IPv6              *bool          `yaml:"ipv6"`
+			EnhancedMode      string         `yaml:"enhanced-mode"`
+			RespectRules      bool           `yaml:"respect-rules"`
+			DefaultNameserver []string       `yaml:"default-nameserver"`
+			ProxyServerNS     []string       `yaml:"proxy-server-nameserver"`
+			Nameserver        []string       `yaml:"nameserver"`
+			Fallback          []string       `yaml:"fallback"`
+			NameserverPolicy  map[string]any `yaml:"nameserver-policy"`
 		} `yaml:"dns"`
 		Proxies []struct {
 			Name        string         `yaml:"name"`
-			Server string `yaml:"server"`
-			Port int `yaml:"port"`
+			Server      string         `yaml:"server"`
+			Port        int            `yaml:"port"`
 			Type        string         `yaml:"type"`
 			RealityOpts map[string]any `yaml:"reality-opts"`
 		} `yaml:"proxies"`
 		ProxyGroups []struct {
 			Name    string   `yaml:"name"`
-			Type string `yaml:"type"`
+			Type    string   `yaml:"type"`
 			Proxies []string `yaml:"proxies"`
 		} `yaml:"proxy-groups"`
 		Rules []string `yaml:"rules"`
@@ -877,16 +939,19 @@ func checkCloneClash(content string, lines []lineInfo, record cloneRecord) error
 		!slices.Equal(tun.DNSHijack, []string{"any:53", "tcp://any:53"}) {
 		return bad("虚拟网卡设置不完整")
 	}
-	if config.IPv6 == nil || *config.IPv6 || config.DNS.IPv6 == nil || *config.DNS.IPv6 {
-		return bad("没有关闭 IPv6")
+	if config.IPv6 == nil || !*config.IPv6 || config.DNS.IPv6 == nil || *config.DNS.IPv6 {
+		return bad("须启用 IPv6 接管并关闭 DNS 的 IPv6 解析")
 	}
 	if !config.Sniffer.Enable || config.FindProcessMode != "off" {
 		return bad("嗅探或进程匹配设置不正确")
 	}
 	dns := config.DNS
 	if !dns.Enable || dns.EnhancedMode != "fake-ip" || !dns.RespectRules || len(dns.Nameserver) == 0 ||
-		len(dns.ProxyServerNS) == 0 || len(dns.DefaultNameserver) == 0 || len(dns.Fallback) != 0 || dns.NameserverPolicy != nil {
+		len(dns.ProxyServerNS) == 0 || len(dns.DefaultNameserver) == 0 || len(dns.Fallback) != 0 {
 		return bad("DNS 设置不完整")
+	}
+	if len(dns.NameserverPolicy) != 2 || dns.NameserverPolicy["+.lan"] != "system" || dns.NameserverPolicy["+.local"] != "system" {
+		return bad("只有局域网域名可以走本机 DNS")
 	}
 	for _, server := range append(slices.Clone(dns.Nameserver), dns.ProxyServerNS...) {
 		endpoint, err := url.Parse(server)

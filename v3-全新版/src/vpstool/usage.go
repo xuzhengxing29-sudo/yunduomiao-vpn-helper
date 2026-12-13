@@ -1,17 +1,17 @@
 package main
 
-
 // usageClone 是 /api/relay/usage 里一份配置（克隆客户端）的流量。
 type usageClone struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Up          int64    `json:"up"`
-	Down        int64    `json:"down"`
-	TotalGB     int64    `json:"totalGB"`
-	ExpiryTime  int64    `json:"expiryTime"`
-	Enable      bool     `json:"enable"`
-	Missing     bool     `json:"missing"`
-	Shared      bool     `json:"shared"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Up             int64  `json:"up"`
+	Down           int64  `json:"down"`
+	TotalGB        int64  `json:"totalGB"`
+	ExpiryTime     int64  `json:"expiryTime"`
+	Enable         bool   `json:"enable"`
+	Missing        bool   `json:"missing"`
+	Shared         bool   `json:"shared"`
+	FallbackDirect bool   `json:"fallbackDirect"`
 }
 
 // usageMachine 是一台机子（某台中转、直连落地机，或旧克隆的「全部线路」）下的配置和合计。
@@ -61,7 +61,7 @@ func buildRelayUsage(records []cloneRecord, clients map[string]PClient, relays [
 	for _, record := range records {
 		client := clients[record.Email]
 		item := usageClone{ID: record.ID, Name: record.Name, TotalGB: record.TotalGB, ExpiryTime: record.ExpiryTime,
-			Missing: client.Email == ""}
+			Missing: client.Email == "", FallbackDirect: record.FallbackDirect}
 		if client.Email != "" {
 			item.Up, item.Down, item.Enable = client.Up, client.Down, client.Enable
 			item.TotalGB, item.ExpiryTime = client.TotalGB, client.ExpiryTime

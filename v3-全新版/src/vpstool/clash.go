@@ -373,7 +373,10 @@ const clashHardenedDNS = `dns:
   ipv6: false
   enhanced-mode: fake-ip
   fake-ip-range: 198.18.0.1/16
-  fake-ip-filter: ['*.lan', '+.local', '+.msftconnecttest.com', '+.msftncsi.com', 'time.*.com', 'ntp.*.com']
+  fake-ip-filter: ['+.lan', '+.local', '+.msftconnecttest.com', '+.msftncsi.com', 'time.*.com', 'ntp.*.com']
+  nameserver-policy:
+    '+.lan': system
+    '+.local': system
   respect-rules: true
   default-nameserver: [1.1.1.1, 8.8.8.8]
   proxy-server-nameserver: ['https://1.1.1.1/dns-query', 'https://8.8.8.8/dns-query']
@@ -399,15 +402,16 @@ func hardenedRules(mode string) []string {
 		"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
 		"IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
 		"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+		"DST-PORT,853,REJECT",
 	}
 	if mode == hardenedModeCNDirect {
-		rules = append(rules, "GEOIP,CN,DIRECT")
+		rules = append(rules, "GEOSITE,cn,DIRECT", "GEOIP,CN,DIRECT")
 	}
 	return append(rules, "MATCH,PROXY")
 }
 
 // BuildClashHardened 生成写死防泄露规则的配置：只含 lines 里的线路，PROXY 分组里没有 DIRECT，
-// 虚拟网卡接管全部流量，DNS 只用经代理发出的 DoH，关闭 IPv6。不影响 BuildClash/BuildClashMulti。
+// IPv6 由 TUN 接管后一律拒绝，只有局域网域名走本机 DNS。不影响 BuildClash/BuildClashMulti。
 func BuildClashHardened(label string, lines []lineInfo, mode string, china bool) string {
 	if mode != hardenedModeCNDirect {
 		mode = hardenedModeGlobal
@@ -418,7 +422,7 @@ func BuildClashHardened(label string, lines []lineInfo, mode string, china bool)
 	}
 	modeDesc := "全局（除局域网外全部走代理）"
 	if mode == hardenedModeCNDirect {
-		modeDesc = "国内直连（中国 IP 直连，其余走代理）"
+		modeDesc = "国内直连（国内域名和中国 IP 直连，其余走代理）"
 	}
 	var names, nameJSONs, blocks []string
 	for _, li := range lines {
@@ -438,20 +442,22 @@ func BuildClashHardened(label string, lines []lineInfo, mode string, china bool)
 # 防泄露配置 · 分流模式：%s
 # 线路（按顺序自动切换）：%s
 #
-# 必须打开 Clash Verge 的「虚拟网卡模式」（TUN）：WebRTC 防泄露靠虚拟网卡模式接管全部 UDP 流量并关闭 IPv6。
-# DNS 仅使用 DoH 并经代理发出，不使用运营商 DNS。
+# 必须打开 Clash Verge 的「虚拟网卡模式」（TUN）：WebRTC 防泄露依赖 TUN 接管 UDP 流量。
+# IPv6 由 TUN 接管后一律拒绝，DNS 不返回 AAAA 记录。
+# 只有局域网域名（.lan、.local）走本机 DNS，其余域名通过代理使用 DoH 解析。
 # PROXY 分组不含 DIRECT；直连兜底节点仍通过落地机出口。
 mixed-port: 7890
 allow-lan: false
 mode: rule
 log-level: info
-ipv6: false
+ipv6: true
 unified-delay: true
 tcp-concurrent: true
 find-process-mode: "off"
 `, time.Now().Format("2006-01-02 15:04"), modeDesc, strings.Join(names, " → "))
 	if mode == hardenedModeCNDirect {
-		b.WriteString(`geodata-mode: true
+		b.WriteString(`# 首次需要下载 geo 数据库，国内网络可能失败，失败时请改用全部走代理。
+geodata-mode: true
 geox-url:
   geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
   geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
