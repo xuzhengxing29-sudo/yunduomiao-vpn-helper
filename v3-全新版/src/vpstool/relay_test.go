@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 const (
@@ -99,6 +101,64 @@ func (mock *fakeRelaySSH) RunStdin(_ string, script string) (string, error) {
 
 type relayPanel struct{}
 
+func TestRealityYAMLFormats(t *testing.T) {
+	for _, options := range []string{
+		"\n      public-key: test\n      short-id: '01'",
+		"\n      public-key: test\n      short-id: '01'\n      support-x25519mlkem768: false",
+		"\n      public-key: test\n      short-id: '01'\n      support-x25519mlkem768: true",
+		"\n        public-key: test\n        short-id: '01'",
+		"\n        public-key: test\n        short-id: '01'\n        support-x25519mlkem768: false",
+		"\n        public-key: test\n        short-id: '01'\n        support-x25519mlkem768: true",
+		" {public-key: test, short-id: '01'}",
+		" {public-key: test, short-id: '01', support-x25519mlkem768: false}",
+		" {public-key: test, short-id: '01', support-x25519mlkem768: true}",
+	} {
+		for _, newline := range []string{"\n", "\r\n"} {
+			text := strings.ReplaceAll("proxies:\n  - name: test\n    reality-opts:"+options+"\n    dialer-proxy: group\nrules: [DIRECT]\n", "\n", newline)
+			after := compatibleReality("test.yaml", text)
+			if strings.Contains(options, ": true") && after != text || compatibleReality("test.yaml", after) != after || strings.Contains(strings.ReplaceAll(after, newline, ""), "\n") {
+				t.Fatal("format or idempotence failure", after)
+			}
+			var expected map[string]any
+			if err := yaml.Unmarshal([]byte(text), &expected); err != nil {
+				t.Fatal(err)
+			}
+			expected["proxies"].([]any)[0].(map[string]any)["reality-opts"].(map[string]any)[keyShareOption] = true
+			want, err := yaml.Marshal(expected)
+			if err != nil || !sameClashConfig(after, string(want)) {
+				t.Fatal("invalid or changed YAML", after)
+			}
+		}
+	}
+
+	// yaml.v3 默认导出（4 空格缩进）整体文档测试。
+	rawDoc := map[string]any{
+		"proxies": []map[string]any{{
+			"name":         "via-airport",
+			"type":         "vless",
+			"server":       "203.0.113.10",
+			"port":         443,
+			"dialer-proxy": "机场跳板",
+			"reality-opts": map[string]any{"public-key": "test", "short-id": "01"},
+		}},
+		"proxy-groups": []map[string]any{{"name": "PROXY", "type": "select", "proxies": []string{"via-airport"}}},
+		"rules":        []string{"MATCH,PROXY"},
+	}
+	marshaled, err := yaml.Marshal(rawDoc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repaired := compatibleReality("line_经机场.yaml", string(marshaled))
+	var parsed map[string]any
+	if err := yaml.Unmarshal([]byte(repaired), &parsed); err != nil {
+		t.Fatalf("yaml.v3 4-space output broken after repair: %v\n%s", err, repaired)
+	}
+	opts := parsed["proxies"].([]any)[0].(map[string]any)["reality-opts"].(map[string]any)
+	if opts[keyShareOption] != true || compatibleReality("line_经机场.yaml", repaired) != repaired {
+		t.Fatalf("unexpected yaml.v3 repair result: %v", opts)
+	}
+}
+
 func TestRealityCompatRepairRollback(t *testing.T) {
 	dir := t.TempDir()
 	old := map[string]string{
@@ -112,8 +172,15 @@ func TestRealityCompatRepairRollback(t *testing.T) {
 		}
 	}
 	finding := realityCompatibility(dir)
-	if finding.Fix != "reality_compat" || finding.Rollback == "" || finding.RestartsXray || finding.Status != "warn" {
+	if finding.Fix != "reality_compat" || finding.Rollback != "" || finding.RestartsXray || finding.Status != "warn" {
 		t.Fatal(finding)
+	}
+	if err := RunFix(nil, nil, dir, finding.Fix, nil); err != nil {
+		t.Fatal(err)
+	}
+	old["second.yaml"] = "proxies: [{name: second, reality-opts: {short-id: '01'}}]\n"
+	if err := os.WriteFile(filepath.Join(dir, "second.yaml"), []byte(old["second.yaml"]), 0600); err != nil {
+		t.Fatal(err)
 	}
 	for range 2 {
 		if err := RunFix(nil, nil, dir, finding.Fix, nil); err != nil {
@@ -121,7 +188,7 @@ func TestRealityCompatRepairRollback(t *testing.T) {
 		}
 	}
 	after := realityCompatibility(dir)
-	if after.Status != "ok" || after.Rollback != finding.Rollback {
+	if after.Status != "ok" || after.Rollback != "reality_compat_rollback" {
 		t.Fatal(after)
 	}
 	for name, text := range old {
@@ -142,6 +209,9 @@ func TestRealityCompatRepairRollback(t *testing.T) {
 	if err := RunFix(nil, nil, dir, after.Rollback, nil); err != nil {
 		t.Fatal(err)
 	}
+	if rolled := realityCompatibility(dir); rolled.Rollback != "" {
+		t.Fatalf("rollback field should be empty after backup removed: %+v", rolled)
+	}
 	for name, text := range old {
 		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil || string(data) != text {
@@ -154,7 +224,7 @@ func TestRealityCompatRepairRollback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "line.yaml"), []byte("new"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := RunFix(nil, nil, dir, finding.Rollback, nil); err == nil {
+	if err := RunFix(nil, nil, dir, after.Rollback, nil); err == nil {
 		t.Fatal("overwrote a later export")
 	}
 }
@@ -188,8 +258,21 @@ func tcpTestEntry() Relay {
 	return Relay{ID: "tcp-test", RelayIP: testRelayHost, RelayUser: "root", RelaySSHPort: "22", LandingIP: "203.0.113.10", Ports: RelayPorts{10443, 18443, 10443}, Name: "虚拟中转"}
 }
 
+func isolatedRelayDir(t *testing.T) string {
+	t.Helper()
+	oldStore := relayStorePath
+	oldTCP := relayLocalTCP
+	relayStorePath = filepath.Join(t.TempDir(), "中转.json")
+	relayLocalTCP = func(host string, port int) bool { return host == testRelayHost && port > 0 }
+	t.Cleanup(func() {
+		relayStorePath = oldStore
+		relayLocalTCP = oldTCP
+	})
+	return t.TempDir()
+}
+
 func TestRelayTCPOnlyFailure(t *testing.T) {
-	relayTestApp(t)
+	isolatedRelayDir(t)
 	entry := tcpTestEntry()
 	rules := relayNFT(entry.RelayIP, []Relay{entry})
 	probe := func(rules, env string) map[string]Finding {
@@ -205,16 +288,22 @@ func TestRelayTCPOnlyFailure(t *testing.T) {
 	broken = strings.ReplaceAll(broken, "tcp option maxseg size set rt mtu", "")
 	got := probe(broken, "TCP=yes\nBUSY=no\n")
 	for _, name := range []string{"relay_tcp_dnat", "relay_tcp_mss"} {
-		if got[name].Fix != "relay_tcp_rules:"+entry.ID || got[name].Rollback != "relay_tcp_rollback:"+entry.ID {
+		if got[name].Fix != "relay_tcp_rules:"+entry.ID || got[name].Rollback != "" {
 			t.Fatal(got)
 		}
 	}
 	if got["relay_rules"].Fix != "" || got["relay_udp"].Status != "info" || got["relay_tcp_landing"].Status != "ok" {
 		t.Fatal(got)
 	}
-	got = probe(broken, "TCP=yes\n")
-	if got["relay_tcp_port"].Status != "info" || got["relay_tcp_dnat"].Fix != "" || got["relay_tcp_mss"].Fix != "" {
+	got = probe(broken, "TCP=yes\nTCPBACKUP=yes\n")
+	if got["relay_tcp_port"].Status != "info" || got["relay_tcp_dnat"].Fix != "" || got["relay_tcp_mss"].Fix != "" || got["relay_tcp_mss"].Advice == "" || got["relay_tcp_dnat"].Rollback != "relay_tcp_rollback:"+entry.ID {
 		t.Fatal(got)
+	}
+	noBoot := checkRelay(entry, relayTCPMock(broken+"\nFORWARD=1\nTCP=yes\nBUSY=no\nUDP443=sent\nUDP8443=sent\n"))
+	for _, finding := range noBoot {
+		if (strings.HasPrefix(finding.ID, "relay_tcp_dnat:") || strings.HasPrefix(finding.ID, "relay_tcp_mss:")) && (finding.Fix != "" || finding.Advice == "" || finding.Rollback != "") {
+			t.Fatalf("expected reason when BOOT missing: %+v", finding)
+		}
 	}
 	got = probe(rules, "TCP=no\nBUSY=yes\nUFW=missing\nVPSFW=blocked\nFIREWALLD=missing\n")
 	for _, key := range []string{"relay_tcp_port", "relay_tcp_firewall", "relay_tcp_landing"} {
@@ -225,6 +314,18 @@ func TestRelayTCPOnlyFailure(t *testing.T) {
 	}
 	if got["relay_tcp_dnat"].Status != "ok" || got["relay_tcp_mss"].Status != "ok" {
 		t.Fatal(got)
+	}
+	relayLocalTCP = func(string, int) bool { return false }
+	offlineLocal := checkRelay(entry, relayTCPMock(""))
+	for _, finding := range offlineLocal {
+		if finding.Status != "ok" && finding.Status != "info" && finding.Fix == "" && finding.Advice == "" {
+			t.Fatalf("unfixable finding missing advice: %+v", finding)
+		}
+	}
+	badEntry := entry
+	badEntry.RelayIP = badEntry.LandingIP
+	if invalid := checkRelay(badEntry, relayTCPMock("")); len(invalid) != 1 || invalid[0].Advice == "" {
+		t.Fatalf("invalid relay finding missing advice: %+v", invalid)
 	}
 }
 
@@ -299,12 +400,12 @@ nft(){
 }
 
 func TestRelayTCPYAMLRepair(t *testing.T) {
-	app, _ := relayTestApp(t)
+	outDir := isolatedRelayDir(t)
 	entry := tcpTestEntry()
 	if err := saveRelays([]Relay{entry}); err != nil {
 		t.Fatal(err)
 	}
-	local := &doctor{outDir: app.sess.outDir, clients: []PClient{{Email: "base", Enable: true, UUID: randHex(16)}}, inbounds: []Inbound{{ID: 1, Port: 443, Enable: true, Protocol: "vless", Stream: json.RawMessage(`{"security":"reality","realitySettings":{"serverNames":["lab.test"],"shortIds":["01"]}}`)}}}
+	local := &doctor{outDir: outDir, clients: []PClient{{Email: "base", Enable: true, UUID: randHex(16)}}, inbounds: []Inbound{{ID: 1, Port: 443, Enable: true, Protocol: "vless", Stream: json.RawMessage(`{"security":"reality","realitySettings":{"serverNames":["lab.test"],"shortIds":["01"]}}`)}}}
 	config := renderConfigs(local.clients, local.inbounds, entry.LandingIP, local.outDir)[0]
 	path := config.basePath + ".yaml"
 	broken := strings.Replace(config.clashYAML, "lab.test", "old.test", 1)
@@ -312,7 +413,7 @@ func TestRelayTCPYAMLRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	finding := relayYAMLFinding(entry, local)
-	if finding.Fix != "relay_tcp_yaml:"+entry.ID || finding.Rollback == "" {
+	if finding.Fix != "relay_tcp_yaml:"+entry.ID || finding.Rollback != "" {
 		t.Fatal(finding)
 	}
 	edits, err := relayYAMLEdits(entry, local)
@@ -323,15 +424,70 @@ func TestRelayTCPYAMLRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)
-	if err != nil || string(data) != config.clashYAML || relayYAMLFinding(entry, local).Status != "ok" {
+	after := relayYAMLFinding(entry, local)
+	if err != nil || !sameClashConfig(string(data), config.clashYAML) || after.Status != "ok" || after.Rollback != "relay_tcp_yaml_rollback:"+entry.ID {
 		t.Fatal("bad params after repair")
 	}
-	if err := RunFix(nil, &ServerInfo{IP: entry.LandingIP}, local.outDir, finding.Rollback, nil); err != nil {
+
+	// 第二次修复同一文件（面板 SNI 再次变化）不得覆盖最初备份 old.test。
+	local.inbounds[0].Stream = json.RawMessage(`{"security":"reality","realitySettings":{"serverNames":["next.test"],"shortIds":["01"]}}`)
+	edits2, err := relayYAMLEdits(entry, local)
+	if err != nil || len(edits2) != 1 {
+		t.Fatalf("expected second repair edit, got %d %v", len(edits2), err)
+	}
+	if err := applyConfigEdits(local.outDir, finding.Fix, edits2); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunFix(nil, &ServerInfo{IP: entry.LandingIP}, local.outDir, after.Rollback, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err = os.ReadFile(path)
 	if err != nil || string(data) != broken {
-		t.Fatal("bad rollback")
+		t.Fatal("bad rollback: initial snapshot overwritten")
+	}
+	if rolled := relayYAMLFinding(entry, local); rolled.Rollback != "" {
+		t.Fatalf("rollback should be empty after undo: %+v", rolled)
+	}
+}
+
+func TestRelayRenumberedClones(t *testing.T) {
+	outDir := isolatedRelayDir(t)
+	entry := tcpTestEntry()
+	if err := saveRelays([]Relay{entry}); err != nil {
+		t.Fatal(err)
+	}
+	local := &doctor{outDir: outDir, clients: []PClient{
+		{Email: "a", Comment: "同名", Enable: true, UUID: randHex(16)},
+		{Email: "b", Comment: "同名", Enable: true, UUID: randHex(16)},
+	}, inbounds: []Inbound{{ID: 1, Port: 443, Enable: true, Protocol: "vless", Stream: json.RawMessage(`{"security":"reality","realitySettings":{"serverNames":["lab.test"],"shortIds":["01"]}}`)}}}
+	configs := renderConfigs(local.clients, local.inbounds, entry.LandingIP, local.outDir)
+	for index, config := range configs {
+		for suffix, text := range map[string]string{".yaml": config.clashYAML, "_分享链接.txt": config.uriText} {
+			broken := strings.ReplaceAll(text, "10443", "1443")
+			broken = strings.Replace(broken, local.clients[index].UUID, "old-id", 1)
+			broken = strings.Replace(broken, "lab.test", "old.test", 1)
+			if err := os.WriteFile(config.basePath+suffix, []byte(broken), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	changes, err := relayYAMLEdits(entry, local)
+	if err != nil || len(changes) != 4 {
+		t.Fatalf("expected two YAML and two link edits, got %d, %v", len(changes), err)
+	}
+	for _, change := range changes {
+		for _, config := range configs {
+			if !strings.HasPrefix(change.Name, filepath.Base(config.basePath)+".") && !strings.HasPrefix(change.Name, filepath.Base(config.basePath)+"_") {
+				continue
+			}
+			if strings.HasSuffix(change.Name, ".yaml") {
+				if !sameClashConfig(change.After, strings.ReplaceAll(config.clashYAML, "Reality-10443", "Reality-1443")) {
+					t.Fatal("wrong clone or changed unrelated YAML")
+				}
+			} else if change.After != strings.ReplaceAll(config.uriText, "Reality-10443", "Reality-1443") {
+				t.Fatal("wrong share link")
+			}
+		}
 	}
 }
 
