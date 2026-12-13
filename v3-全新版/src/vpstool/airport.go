@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -241,7 +242,11 @@ func airportLink(line string) map[string]any {
 			if query.Get("pbk") == "" {
 				return nil
 			}
-			proxy["reality-opts"] = map[string]any{"public-key": query.Get("pbk"), "short-id": query.Get("sid")}
+			reality := map[string]any{"public-key": query.Get("pbk"), "short-id": query.Get("sid")}
+			if query.Get("support-x25519mlkem768") == "1" {
+				reality["support-x25519mlkem768"] = true
+			}
+			proxy["reality-opts"] = reality
 			proxy["client-fingerprint"] = "chrome"
 		}
 	} else {
@@ -642,4 +647,232 @@ func (app *App) apiAirportRefresh(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true, "airport": record.Summary})
+}
+
+const (
+	airportGroup      = "机场跳板"
+	airportProvider   = "机场订阅"
+	airportTestURL    = "https://www.gstatic.com/generate_204"
+	airportUDPWarning = "Hy2 走 UDP，需要机场节点支持 UDP，否则建议用 Reality（TCP）线路"
+	airportURLWarning = "生成的配置文件里含有机场订阅链接，请勿分享给他人"
+)
+
+type airportBuildRequest struct {
+	AirportID string   `json:"airportId"`
+	Mode      string   `json:"mode"`
+	Nodes     []string `json:"nodes"`
+	Region    string   `json:"region"`
+}
+
+func (input airportBuildRequest) selectNodes(nodes []airportNode) ([]string, error) {
+	wanted := map[string]bool{}
+	region := strings.ToUpper(strings.TrimSpace(input.Region))
+	switch input.Mode {
+	case "nodes":
+		for _, name := range input.Nodes {
+			wanted[name] = true
+		}
+	case "region":
+		if code := airportRegion(region); code != "" {
+			region = code
+		}
+		if region == "" {
+			return nil, errors.New("请选择机场地区")
+		}
+	case "auto":
+	default:
+		return nil, errors.New("请选择有效的机场跳板模式")
+	}
+	var names []string
+	for _, node := range nodes {
+		if input.Mode == "auto" || input.Mode == "region" && node.Region == region || input.Mode == "nodes" && wanted[node.Name] {
+			names = append(names, node.Name)
+		}
+	}
+	if len(names) == 0 || input.Mode == "nodes" && len(wanted) != len(names) {
+		return nil, errors.New("未找到所选机场节点，请刷新列表后重新选择")
+	}
+	return names, nil
+}
+
+func airportJump(record airportRecord, mode string, names []string) (map[string]any, []map[string]any, map[string]any) {
+	jump := map[string]any{"name": airportGroup, "type": "select"}
+	if mode == "auto" {
+		jump["type"], jump["url"], jump["interval"] = "url-test", airportTestURL, 300
+	}
+	if record.URL != "" {
+		jump["use"] = []string{airportProvider}
+		if mode != "auto" {
+			escaped := make([]string, 0, len(names))
+			for _, name := range names {
+				escaped = append(escaped, strings.ReplaceAll(regexp.QuoteMeta(name), "`", `\x60`))
+			}
+			jump["filter"] = "^(" + strings.Join(escaped, "|") + ")$"
+		}
+		provider := map[string]any{
+			"type": "http", "url": record.URL, "interval": 3600, "size-limit": airportLimit,
+			"header":       map[string][]string{"User-Agent": {"clash.meta"}},
+			"health-check": map[string]any{"enable": true, "url": airportTestURL, "interval": 300},
+		}
+		return jump, nil, map[string]any{airportProvider: provider}
+	}
+	wanted := map[string]bool{}
+	for _, name := range names {
+		wanted[name] = true
+	}
+	var inline []map[string]any
+	for _, proxy := range record.Proxies {
+		if wanted[getStr(proxy, "name")] {
+			node := maps.Clone(proxy)
+			delete(node, "dialer-proxy")
+			inline = append(inline, node)
+		}
+	}
+	jump["proxies"] = names
+	return jump, inline, nil
+}
+
+func buildAirportClash(lines []lineInfo, china bool, record airportRecord, mode string, names []string) ([]byte, bool, error) {
+	jump, proxies, providers := airportJump(record, mode, names)
+	used := map[string]bool{airportGroup: true, "PROXY": true, "DIRECT": true, "REJECT": true, "GLOBAL": true, "PASS": true, "REJECT-DROP": true}
+	for _, proxy := range proxies {
+		name := getStr(proxy, "name")
+		if used[name] {
+			return nil, false, errors.New("机场节点与代理组或内置策略重名，请修改节点名称")
+		}
+		used[name] = true
+	}
+	var chained, direct []string
+	hasHy2 := false
+	for _, line := range lines {
+		var block []map[string]any
+		if yaml.Unmarshal([]byte(line.Clash), &block) != nil || len(block) != 1 || getStr(block[0], "name") != line.Name {
+			return nil, false, errors.New("落地线路配置无效，请检查面板")
+		}
+		name := line.Name + " · 经机场"
+		if used[line.Name] || used[name] {
+			return nil, false, errors.New("落地线路或机场节点重名，请修改名称")
+		}
+		used[line.Name], used[name] = true, true
+		hasHy2 = hasHy2 || block[0]["type"] == "hysteria2"
+		via := maps.Clone(block[0])
+		via["name"], via["dialer-proxy"] = name, airportGroup
+		proxies = append(proxies, via, block[0])
+		chained = append(chained, name)
+		direct = append(direct, line.Name)
+	}
+	mainGroup := map[string]any{"name": "PROXY", "type": "select", "proxies": append(chained, direct...)}
+	config := map[string]any{"proxies": proxies, "proxy-groups": []map[string]any{mainGroup, jump}}
+	if providers != nil {
+		config["proxy-providers"] = providers
+	}
+	body, err := yaml.Marshal(config)
+	if err != nil {
+		return nil, false, errors.New("生成机场配置失败，请检查节点参数")
+	}
+	dns, rules := clashDNS, clashRules
+	if china {
+		dns, rules = clashDNSChina, clashRulesChina
+	}
+	var output strings.Builder
+	if hasHy2 {
+		output.WriteString("# " + airportUDPWarning + "\n")
+	}
+	output.WriteString(clashHeader + dns + "\n")
+	output.Write(body)
+	output.WriteString(rules)
+	return []byte(output.String()), hasHy2, nil
+}
+
+type airportFile struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+}
+
+func (app *App) apiAirportBuild(w http.ResponseWriter, req *http.Request) {
+	var input airportBuildRequest
+	if !airportInput(w, req, &input) {
+		return
+	}
+	record, err := airports.get(input.AirportID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	names, err := input.selectNodes(record.Summary.Nodes)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	sess, err := app.session()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if app.running() {
+		fail(w, errors.New("任务进行中，请完成后再生成配置"))
+		return
+	}
+	panel, err := app.loadPanel()
+	if err != nil {
+		fail(w, errors.New("无法加载落地机面板，请重新连接"))
+		return
+	}
+	clients, err := panel.Clients()
+	if err != nil {
+		fail(w, errors.New("无法读取落地机客户端"))
+		return
+	}
+	inbounds, err := panel.Inbounds()
+	if err != nil {
+		fail(w, errors.New("无法读取落地机入站"))
+		return
+	}
+	if current, _ := app.session(); current != sess || sess.info == nil || sess.outDir == "" {
+		fail(w, errors.New("落地机会话已切换，请重试"))
+		return
+	}
+	var files []airportFile
+	warnings := []string{}
+	if record.URL != "" {
+		warnings = append(warnings, airportURLWarning)
+	}
+	used := map[string]bool{}
+	for _, client := range clients {
+		if !client.Enable {
+			continue
+		}
+		landing, china := airportLandingLines(client, inbounds, sess.info.IP)
+		if len(landing.Lines) == 0 {
+			continue
+		}
+		data, hy2, err := buildAirportClash(landing.Lines, china, record, input.Mode, names)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if hy2 && !slices.Contains(warnings, airportUDPWarning) {
+			warnings = append(warnings, airportUDPWarning)
+		}
+		base := sanitize(stripFlag(landing.Label))
+		if base == "" || airportSensitiveLabel.MatchString(landing.Label) {
+			base = "落地线路"
+		}
+		name := base + "_经机场.yaml"
+		for index := 2; used[strings.ToLower(name)]; index++ {
+			name = fmt.Sprintf("%s_%d_经机场.yaml", base, index)
+		}
+		used[strings.ToLower(name)] = true
+		path := filepath.Join(sess.outDir, name)
+		if os.MkdirAll(sess.outDir, 0700) != nil || writeAirportFile(path, data) != nil {
+			fail(w, errors.New("无法写入机场配置，请检查文件名和输出目录权限"))
+			return
+		}
+		files = append(files, airportFile{Name: name, Path: path})
+	}
+	if len(files) == 0 {
+		fail(w, errors.New("落地机没有可用的已启用线路"))
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "files": files, "warnings": warnings})
 }

@@ -10,10 +10,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 const airportFixture = `proxies:
@@ -241,6 +245,166 @@ func TestAirportSourceAndRegion(t *testing.T) {
 	for name, want := range map[string]string{"高速 🇰🇷 01": "KR", "香港 02": "HK", "London 01": "GB", "United States": "US", "sg01": "SG", "HKG-1": "HK", "unknown": ""} {
 		if got := airportRegion(name); got != want {
 			t.Errorf("%s: %s != %s", name, got, want)
+		}
+	}
+}
+
+type airportConfig struct {
+	Proxies   []map[string]any          `yaml:"proxies"`
+	Providers map[string]map[string]any `yaml:"proxy-providers"`
+	Groups    []struct {
+		Name    string   `yaml:"name"`
+		Type    string   `yaml:"type"`
+		Proxies []string `yaml:"proxies"`
+		Use     []string `yaml:"use"`
+		Filter  string   `yaml:"filter"`
+		URL     string   `yaml:"url"`
+	} `yaml:"proxy-groups"`
+	Rules []string `yaml:"rules"`
+}
+
+func TestAirportBuild(t *testing.T) {
+	airportTestStore(t)
+	sess := &session{remote: &Remote{}, info: &ServerInfo{IP: "203.0.113.20"}, outDir: t.TempDir()}
+	app := &App{sess: sess, panelSess: sess, panel: &Panel{Remote: relayPanel{}, tok: &panelToken{}}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { io.WriteString(w, airportFixture) }))
+	defer server.Close()
+	secret := randHex(16)
+	raw := server.URL + "/subscribe?token=" + secret
+	for _, online := range []bool{true, false} {
+		input := map[string]string{"name": "示例机场"}
+		if online {
+			input["url"] = raw
+		} else {
+			input["fileText"] = airportFixture
+		}
+		result := callAirport(t, app.apiAirportImport, input, secret)
+		if !result.OK {
+			t.Fatal(result.Err)
+		}
+		for _, mode := range []string{"auto", "nodes", "region"} {
+			t.Run(fmt.Sprintf("online=%t/%s", online, mode), func(t *testing.T) {
+				request := airportBuildRequest{AirportID: result.Airport.ID, Mode: mode, Nodes: []string{"🇭🇰 香港.1+"}, Region: "日本"}
+				reply := callAirport(t, app.apiAirportBuild, request, secret, server.URL, "dummy")
+				if !reply.OK || len(reply.Files) != 1 || !slices.Contains(reply.Warnings, airportUDPWarning) || slices.Contains(reply.Warnings, airportURLWarning) != online {
+					t.Fatalf("导出结果异常：%s", reply.Err)
+				}
+				file := reply.Files[0]
+				if file.Name != "日本_经机场.yaml" || file.Path != filepath.Join(sess.outDir, file.Name) {
+					t.Error("输出文件名或目录有误")
+				}
+				data, err := os.ReadFile(file.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var config airportConfig
+				if yaml.Unmarshal(data, &config) != nil || len(config.Groups) != 2 || !strings.Contains(string(data), "# "+airportUDPWarning) || !slices.Contains(config.Rules, "MATCH,PROXY") {
+					t.Fatal("导出 YAML 不完整")
+				}
+				main, jump := config.Groups[0], config.Groups[1]
+				if main.Name != "PROXY" || main.Type != "select" || len(main.Proxies) != 6 || jump.Name != "机场跳板" {
+					t.Fatal("主组或跳板组配置异常")
+				}
+				byName := map[string]map[string]any{}
+				for _, proxy := range config.Proxies {
+					byName[getStr(proxy, "name")] = proxy
+				}
+				for index, name := range main.Proxies[:3] {
+					via := byName[name]
+					directName := main.Proxies[index+3]
+					direct := byName[directName]
+					if via["dialer-proxy"] != jump.Name || direct["dialer-proxy"] != nil || !strings.Contains(name, "经机场") || strings.Contains(directName, "经机场") || via["server"] != sess.info.IP || direct["server"] != sess.info.IP || via["port"] != direct["port"] || via["type"] != direct["type"] {
+						t.Error("链式线路和直连兜底不匹配")
+					}
+				}
+				if mode == "auto" {
+					if jump.Type != "url-test" || jump.URL == "" || jump.Filter != "" {
+						t.Fatal("自动测速配置错误")
+					}
+				} else if jump.Type != "select" {
+					t.Fatal("手选模式配置错误")
+				}
+				wanted := []string{"🇭🇰 香港.1+", "Japan-02"}
+				if mode == "nodes" {
+					wanted = wanted[:1]
+				} else if mode == "region" {
+					wanted = wanted[1:]
+				}
+				if online {
+					provider := config.Providers[airportProvider]
+					if len(config.Proxies) != 6 || !slices.Equal(jump.Use, []string{airportProvider}) || provider["url"] != raw || provider["type"] != "http" || provider["interval"] == nil || asObj(provider["health-check"])["enable"] != true || strings.Count(string(data), secret) != 1 {
+						t.Fatal("订阅引用配置错误")
+					}
+					if mode != "auto" {
+						filter, err := regexp.Compile(jump.Filter)
+						if err != nil || !filter.MatchString(wanted[0]) || filter.MatchString(wanted[0]+"extra") || filter.MatchString("🇭🇰 香港x111") || filter.MatchString("Japan-02") != (mode == "region") {
+							t.Fatal("节点名称未精确匹配")
+						}
+					}
+				} else {
+					if len(config.Providers) != 0 || !slices.Equal(jump.Proxies, wanted) || strings.Contains(string(data), secret) {
+						t.Fatal("内联组选择错误")
+					}
+					for _, name := range wanted {
+						if byName[name]["password"] != "dummy" {
+							t.Error("内联节点缺少认证字段")
+						}
+					}
+				}
+			})
+		}
+		for _, request := range []airportBuildRequest{{Mode: "unknown"}, {Mode: "region", Region: "US"}, {Mode: "nodes"}, {Mode: "nodes", Nodes: []string{"Japan-02", "missing"}}} {
+			request.AirportID = result.Airport.ID
+			if callAirport(t, app.apiAirportBuild, request, secret).OK {
+				t.Error("不应接受空选择、失效节点或未知模式")
+			}
+		}
+	}
+}
+
+func TestAirportRealityHybrid(t *testing.T) {
+	for _, body := range []string{
+		"vless://dummy-id@example.com:443?security=reality&pbk=sample-key&sid=1234&support-x25519mlkem768=1#JP-1",
+		`proxies:
+  - name: JP-1
+    type: vless
+    server: example.com
+    port: 443
+    uuid: dummy-id
+    tls: true
+    reality-opts: {public-key: sample-key, short-id: '1234', support-x25519mlkem768: true}`,
+	} {
+		record := airportRecord{}
+		if err := record.populate(t.Context(), body); err != nil {
+			t.Fatal(err)
+		}
+		lines := buildEndpointLines(PClient{}, []Inbound{{Protocol: "vless", Port: 443, Enable: true, Stream: json.RawMessage(`{"security":"reality"}`)}}, "203.0.113.21", "出口", nil)
+		data, hy2, err := buildAirportClash(lines, true, record, "auto", []string{"JP-1"})
+		var config airportConfig
+		if err != nil || hy2 || yaml.Unmarshal(data, &config) != nil || len(config.Proxies) != 3 || !slices.Contains(config.Rules, "MATCH,DIRECT") || strings.Contains(string(data), airportUDPWarning) {
+			t.Fatal("Reality 回国配置生成失败")
+		}
+		real := asObj(config.Proxies[0]["reality-opts"])
+		if real["support-x25519mlkem768"] != true || real["short-id"] != "1234" || real["public-key"] != "sample-key" {
+			t.Error("未保留 Reality 混合密钥选项")
+		}
+	}
+}
+
+func TestAirportRoutes(t *testing.T) {
+	app := &App{token: randHex(16)}
+	routes := app.routes()
+	for name, handler := range map[string]http.HandlerFunc{"import": app.apiAirportImport, "list": app.apiAirportList, "delete": app.apiAirportDelete, "refresh": app.apiAirportRefresh, "build": app.apiAirportBuild} {
+		req := httptest.NewRequest(http.MethodGet, "/api/airport/"+name, nil)
+		response := httptest.NewRecorder()
+		routes.ServeHTTP(response, req)
+		if response.Code != http.StatusForbidden {
+			t.Errorf("%s 未经过授权检查", name)
+		}
+		response = httptest.NewRecorder()
+		handler(response, req)
+		if response.Code != http.StatusMethodNotAllowed {
+			t.Errorf("%s 未拒绝 GET", name)
 		}
 	}
 }
