@@ -9,9 +9,13 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -371,4 +375,271 @@ func airportSS(body string) map[string]any {
 		proxy["plugin"], proxy["plugin-opts"] = pluginName, opts
 	}
 	return proxy
+}
+
+type airportSummary struct {
+	ID     string        `json:"id"`
+	Name   string        `json:"name"`
+	Source string        `json:"source"`
+	Nodes  []airportNode `json:"nodes"`
+}
+
+type airportRecord struct {
+	Summary airportSummary
+	URL     string
+	Proxies []map[string]any
+}
+
+var airportSensitiveLabel = regexp.MustCompile(`(?i)://|%3a%2f%2f|(?:token|password|passwd|authorization|secret)\s*[:=]|[\x00-\x1f]`)
+
+func (record *airportRecord) populate(ctx context.Context, fileText string) error {
+	var proxies []map[string]any
+	var err error
+	var secrets []string
+	if record.URL != "" {
+		proxies, err = fetchAirport(ctx, record.URL)
+		if err != nil {
+			return err
+		}
+		source, _ := url.Parse(record.URL)
+		secrets = append(secrets, source.Hostname(), source.Fragment)
+		for _, segment := range strings.Split(source.Path, "/") {
+			if len(segment) >= 8 {
+				secrets = append(secrets, segment)
+			}
+		}
+		for key, values := range source.Query() {
+			for _, value := range values {
+				if len(value) >= 8 || airportSensitiveLabel.MatchString(key+"=") {
+					secrets = append(secrets, value)
+				}
+			}
+		}
+	} else {
+		proxies, err = parseAirport(fileText)
+		if err != nil {
+			return err
+		}
+	}
+	safe := func(label string) bool {
+		return !airportSensitiveLabel.MatchString(label) && redactText(label, secrets) == label
+	}
+	if !safe(record.Summary.Name) {
+		record.Summary.Name = "***"
+	}
+	record.Summary.Source = maskAirportSource(record.URL)
+	record.Summary.Nodes = nil
+	record.Proxies = nil
+	for _, proxy := range proxies {
+		node := describeAirportNode(proxy)
+		if !safe(node.Name) {
+			continue
+		}
+		record.Summary.Nodes = append(record.Summary.Nodes, node)
+		if record.URL == "" {
+			record.Proxies = append(record.Proxies, proxy)
+		}
+	}
+	if len(record.Summary.Nodes) == 0 {
+		return errors.New("没有可用节点，请检查节点名称是否包含敏感信息")
+	}
+	return nil
+}
+
+type airportStore struct {
+	mu   sync.Mutex
+	path string
+}
+
+var airports = airportStore{path: filepath.Join(exeDir(), "机场.json")}
+var errAirportMissing = errors.New("未找到该机场，请刷新列表")
+
+func (store *airportStore) readLocked() ([]airportRecord, error) {
+	data, err := os.ReadFile(store.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	var encrypted []byte
+	if err != nil || json.Unmarshal(data, &encrypted) != nil || len(encrypted) == 0 {
+		return nil, errors.New("无法读取机场.json，请检查文件和权限")
+	}
+	plain, err := unprotectSecret(encrypted)
+	var records []airportRecord
+	if err != nil || json.Unmarshal(plain, &records) != nil {
+		return nil, errors.New("无法解密机场.json，请使用原 Windows 账户或检查文件是否损坏")
+	}
+	return records, nil
+}
+
+func (store *airportStore) list() ([]airportRecord, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return store.readLocked()
+}
+
+func (store *airportStore) get(id string) (airportRecord, error) {
+	records, err := store.list()
+	if err != nil {
+		return airportRecord{}, err
+	}
+	for _, record := range records {
+		if record.Summary.ID == id {
+			return record, nil
+		}
+	}
+	return airportRecord{}, errAirportMissing
+}
+
+func writeAirportFile(path string, data []byte) error {
+	file, err := os.CreateTemp(filepath.Dir(path), ".ydm-airport-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	_, err = file.Write(data)
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(file.Name(), path)
+}
+
+func (store *airportStore) change(id string, next *airportRecord) error {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	records, err := store.readLocked()
+	if err != nil {
+		return err
+	}
+	if id == "" && next != nil {
+		records = append(records, *next)
+	} else {
+		index := slices.IndexFunc(records, func(record airportRecord) bool { return record.Summary.ID == id })
+		if index < 0 {
+			return errAirportMissing
+		}
+		if next == nil {
+			records = slices.Delete(records, index, index+1)
+		} else {
+			records[index] = *next
+		}
+	}
+	plain, err := json.Marshal(records)
+	if err != nil {
+		return errors.New("节点包含不支持的配置字段，无法保存")
+	}
+	encrypted, err := protectSecret(plain)
+	if err != nil {
+		return errors.New("无法使用 Windows 账户加密机场数据")
+	}
+	data, err := json.Marshal(encrypted)
+	if err != nil || writeAirportFile(store.path, data) != nil {
+		return errors.New("无法保存机场.json，请检查程序目录写入权限")
+	}
+	return nil
+}
+
+func airportInput(w http.ResponseWriter, req *http.Request, dst any) bool {
+	if req.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		fail(w, errors.New("请使用 POST 请求"))
+		return false
+	}
+	if dst == nil {
+		return true
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, req.Body, 6*airportLimit+4096))
+	if decoder.Decode(dst) != nil || decoder.Decode(new(any)) != io.EOF {
+		fail(w, errors.New("请求格式错误或内容过大"))
+		return false
+	}
+	return true
+}
+
+type airportID struct {
+	ID string `json:"id"`
+}
+
+func (app *App) apiAirportImport(w http.ResponseWriter, req *http.Request) {
+	var input struct {
+		Name     string `json:"name"`
+		URL      string `json:"url"`
+		FileText string `json:"fileText"`
+	}
+	if !airportInput(w, req, &input) {
+		return
+	}
+	input.Name, input.URL = strings.TrimSpace(input.Name), strings.TrimSpace(input.URL)
+	if input.Name == "" || len(input.Name) > 256 || len(input.URL) > 8192 || (input.URL == "") == (input.FileText == "") {
+		fail(w, errors.New("请填写机场名称，并提供订阅链接或文件内容其中一项"))
+		return
+	}
+	record := airportRecord{Summary: airportSummary{ID: randHex(12), Name: input.Name}, URL: input.URL}
+	if err := record.populate(req.Context(), input.FileText); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := airports.change("", &record); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "airport": record.Summary})
+}
+
+func (app *App) apiAirportList(w http.ResponseWriter, req *http.Request) {
+	if !airportInput(w, req, nil) {
+		return
+	}
+	records, err := airports.list()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	summaries := make([]airportSummary, 0, len(records))
+	for _, record := range records {
+		summaries = append(summaries, record.Summary)
+	}
+	writeJSON(w, map[string]any{"ok": true, "airports": summaries})
+}
+
+func (app *App) apiAirportDelete(w http.ResponseWriter, req *http.Request) {
+	var input airportID
+	if !airportInput(w, req, &input) {
+		return
+	}
+	if err := airports.change(input.ID, nil); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (app *App) apiAirportRefresh(w http.ResponseWriter, req *http.Request) {
+	var input airportID
+	if !airportInput(w, req, &input) {
+		return
+	}
+	record, err := airports.get(input.ID)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if record.URL == "" {
+		fail(w, errors.New("本地文件不能在线刷新，请重新导入"))
+		return
+	}
+	if err := record.populate(req.Context(), ""); err != nil {
+		fail(w, err)
+		return
+	}
+	if err := airports.change(input.ID, &record); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "airport": record.Summary})
 }

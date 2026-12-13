@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -27,6 +31,110 @@ const airportFixture = `proxies:
 proxy-groups: [{name: unused, type: select, proxies: [Japan-02]}]
 rules: [MATCH,unused]
 `
+
+func airportTestStore(t *testing.T) {
+	t.Helper()
+	old := airports.path
+	airports.path = filepath.Join(t.TempDir(), "机场.json")
+	t.Cleanup(func() { airports.path = old })
+}
+
+type airportReply struct {
+	OK       bool                          `json:"ok"`
+	Err      string                        `json:"err"`
+	Airport  airportSummary                `json:"airport"`
+	Airports []airportSummary              `json:"airports"`
+	Files    []struct{ Name, Path string } `json:"files"`
+	Warnings []string                      `json:"warnings"`
+}
+
+func callAirport(t *testing.T, handler http.HandlerFunc, input any, absent ...string) airportReply {
+	t.Helper()
+	data, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	handler(response, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(data))))
+	for _, secret := range absent {
+		if strings.Contains(response.Body.String(), secret) {
+			t.Fatal("接口响应泄露了敏感字段")
+		}
+	}
+	var reply airportReply
+	if json.Unmarshal(response.Body.Bytes(), &reply) != nil || !reply.OK && reply.Err == "" {
+		t.Fatal("接口响应不符合约定")
+	}
+	return reply
+}
+
+func TestAirportLifecycle(t *testing.T) {
+	airportTestStore(t)
+	app := &App{}
+	secret := randHex(16)
+	var phase atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Query().Get("token") != secret {
+			t.Error("刷新没有使用原订阅地址")
+		}
+		switch phase.Load() {
+		case 0:
+			io.WriteString(w, airportFixture)
+		case 1:
+			io.WriteString(w, "<html>"+secret)
+		case 2:
+			io.WriteString(w, "trojan://dummy@example.com:443#SG-03\ntrojan://dummy@example.com:443#"+secret)
+		}
+	}))
+	defer server.Close()
+	raw := server.URL + "/api/v1/client/" + secret + "?token=" + secret + "&type=1"
+	private := []string{secret, server.URL, "/api/v1/", "example.com", "dummy", "password"}
+	reply := callAirport(t, app.apiAirportImport, map[string]string{"name": raw, "url": raw}, private...)
+	if !reply.OK || reply.Airport.Name != "***" || reply.Airport.Source != "http://***/***" || len(reply.Airport.Nodes) != 2 || reply.Airport.ID == "" {
+		t.Fatalf("订阅导入失败：%s", reply.Err)
+	}
+	id := airportID{ID: reply.Airport.ID}
+	file := callAirport(t, app.apiAirportImport, map[string]string{"name": "本地", "fileText": airportFixture}, private...)
+	if !file.OK || file.Airport.Source != "本地文件" {
+		t.Fatalf("文件导入失败：%s", file.Err)
+	}
+	saved, err := os.ReadFile(airports.path)
+	if err != nil || !json.Valid(saved) || strings.Contains(string(saved), secret) || strings.Contains(string(saved), "dummy") {
+		t.Fatal("本地记录未妥善保存")
+	}
+	phase.Store(1)
+	if result := callAirport(t, app.apiAirportRefresh, id, private...); result.OK || !strings.Contains(result.Err, "网页") {
+		t.Error("未正确拒绝失效订阅")
+	}
+	list := callAirport(t, app.apiAirportList, nil, private...)
+	if !list.OK || len(list.Airports) != 2 || len(list.Airports[0].Nodes) != 2 {
+		t.Fatal("刷新失败影响了原数据")
+	}
+	phase.Store(2)
+	fresh := callAirport(t, app.apiAirportRefresh, id, private...)
+	if !fresh.OK || fresh.Airport.ID != id.ID || len(fresh.Airport.Nodes) != 1 || fresh.Airport.Nodes[0].Name != "SG-03" {
+		t.Fatal("刷新未更新节点")
+	}
+	if callAirport(t, app.apiAirportRefresh, airportID{ID: file.Airport.ID}).OK {
+		t.Error("不应在线刷新本地文件")
+	}
+	old, err := airports.get(id.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !callAirport(t, app.apiAirportDelete, id).OK || airports.change(id.ID, &old) != errAirportMissing || callAirport(t, app.apiAirportDelete, id).OK {
+		t.Error("删除后不应再更新")
+	}
+	if !callAirport(t, app.apiAirportDelete, airportID{ID: file.Airport.ID}).OK || callAirport(t, app.apiAirportList, nil).Airports == nil {
+		t.Error("删除后应返回空数组")
+	}
+	if err := os.WriteFile(airports.path, []byte(secret), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if callAirport(t, app.apiAirportImport, map[string]string{"name": "本地", "fileText": airportFixture}, private...).OK {
+		t.Error("不应覆盖损坏的存储")
+	}
+}
 
 func TestAirportSubscriptionFormats(t *testing.T) {
 	encode := base64.RawURLEncoding.EncodeToString
