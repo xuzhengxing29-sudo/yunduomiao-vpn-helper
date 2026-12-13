@@ -2929,8 +2929,82 @@ label.f > span.port-field-ok,
 .clone-card.is-disabled{
   opacity:.86;
 }
+.clone-card.is-missing{
+  border-color:var(--warn-border);
+  background:linear-gradient(180deg, var(--warn-bg) 0%, var(--surface) 44%);
+}
 .clone-card.confirming{
   border-color:var(--bad-border);
+}
+.clone-missing-note{
+  margin-top:12px;
+  padding:10px 12px;
+  border-radius:var(--radius-sm);
+  background:var(--warn-bg);
+  border:1px solid var(--warn-border);
+  color:var(--text-2);
+  font-size:12.5px;
+  line-height:1.55;
+  display:flex;
+  align-items:flex-start;
+  gap:8px;
+}
+.clone-missing-note svg{
+  width:15px;
+  height:15px;
+  color:var(--warn);
+  flex:none;
+  margin-top:2px;
+}
+.cr-head{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  margin-bottom:10px;
+}
+.cr-head h2{margin:0}
+.cr-ico{
+  width:34px;
+  height:34px;
+  border-radius:10px;
+  background:var(--warn-bg);
+  border:1px solid var(--warn-border);
+  color:var(--warn);
+  display:grid;
+  place-items:center;
+  flex:none;
+}
+.cr-ico svg{width:18px;height:18px}
+.cr-notice{
+  margin-top:12px;
+  padding:11px 13px;
+  border-radius:var(--radius-sm);
+  background:var(--warn-bg);
+  border:1px solid var(--warn-border);
+  display:flex;
+  align-items:flex-start;
+  gap:9px;
+}
+.cr-notice svg{
+  width:16px;
+  height:16px;
+  color:var(--warn);
+  flex:none;
+  margin-top:2px;
+}
+.cr-notice strong{
+  display:block;
+  font-size:13.5px;
+  font-weight:700;
+  color:var(--warn);
+  line-height:1.45;
+}
+.cr-notice span{
+  display:block;
+  margin-top:2px;
+  font-size:12.5px;
+  color:var(--text-2);
+  line-height:1.5;
 }
 .clone-top{
   display:flex;
@@ -3660,6 +3734,8 @@ label.f > span.port-field-ok,
   .clone-top{flex-direction:column;align-items:stretch;gap:8px}
   .clone-switch-wrap{justify-content:space-between}
   .clone-metrics{padding:10px 11px}
+  .clone-missing-note{padding:9px 10px}
+  .cr-notice{padding:10px 11px}
   .clone-acts .btn.danger-link{margin-left:0}
   .inline-confirm{padding:10px 12px}
   .inline-confirm p{min-width:0}
@@ -4207,7 +4283,7 @@ label.f > span.port-field-ok,
         <div class="relay-head-row">
           <div>
             <h1>克隆与流量</h1>
-            <p class="sub" id="cl-sub">基于已有线路创建独立分身凭证，按人或设备独立统计流量、限制额度与有效期，不重启 Xray。</p>
+            <p class="sub" id="cl-sub">基于已有线路创建独立分身凭证，按人或设备独立统计流量、限制额度与有效期。</p>
           </div>
           <div class="relay-head-acts" id="cl-acts" hidden>
             <button class="btn ghost" data-open>打开输出文件夹</button>
@@ -4656,6 +4732,25 @@ label.f > span.port-field-ok,
   <div class="actions"><button class="btn ghost" id="ce-cancel">取消</button><button class="btn" id="ce-save">保存修改</button></div>
 </div></div>
 
+<!-- 克隆重启 Xray 二次确认弹窗 -->
+<div class="mask" id="clone-restart"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="cr-title">
+  <div class="cr-head">
+    <span class="cr-ico" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+    </span>
+    <h2 id="cr-title">需要重启 Xray 才能生效</h2>
+  </div>
+  <p id="cr-err"></p>
+  <div class="cr-notice" role="alert">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+    <div>
+      <strong>Hy2 会断开几秒后自动重连</strong>
+      <span>确认后将更新住宅出口路由规则并重启 Xray，正在使用 Hy2 的设备会短暂中断几秒后自动恢复。</span>
+    </div>
+  </div>
+  <div class="actions"><button class="btn ghost" id="cr-cancel">取消</button><button class="btn" id="cr-confirm">确认并继续</button></div>
+</div></div>
+
 <div class="toasts" id="toasts"></div>
 
 <!-- AI 助手抽屉 -->
@@ -4750,7 +4845,9 @@ const MOCK_MODE = new URLSearchParams(location.search).get("mock") === "1";
 
 async function api(path, body) {
   if (MOCK_MODE && typeof window.__vpstoolMockApi === "function") {
-    return window.__vpstoolMockApi("POST", path, body || {});
+    const j = await window.__vpstoolMockApi("POST", path, body || {});
+    if (j && j.ok === false) { const e = new Error(j.error || j.err || "出错了"); e.data = j; throw e; }
+    return j;
   }
   const r = await fetch("/api/" + path, {
     method: "POST",
@@ -4766,7 +4863,9 @@ async function api(path, body) {
 
 async function apiGet(path) {
   if (MOCK_MODE && typeof window.__vpstoolMockApi === "function") {
-    return window.__vpstoolMockApi("GET", path, {});
+    const j = await window.__vpstoolMockApi("GET", path, {});
+    if (j && j.ok === false) { const e = new Error(j.error || j.err || "出错了"); e.data = j; throw e; }
+    return j;
   }
   const r = await fetch("/api/" + path, {
     method: "GET",
@@ -6892,6 +6991,7 @@ function renderCloneList() {
 
   emptyBox.hidden = true;
   items.forEach(c => {
+    const isMissing = !!c.missing;
     const used = (Number(c.up) || 0) + (Number(c.down) || 0);
     const limit = Number(c.totalGB) || 0;
     const pct = limit > 0 ? Math.min(100, (100 * used) / limit) : 0;
@@ -6899,10 +6999,12 @@ function renderCloneList() {
     const isOver = limit > 0 && used >= limit;
     const exp = cloneExpiryInfo(c.expiryTime);
     const isConfirmDel = cl.confirmId === c.id && cl.confirmKind === "delete";
-    const isConfirmReset = cl.confirmId === c.id && cl.confirmKind === "reset";
+    const isConfirmReset = !isMissing && cl.confirmId === c.id && cl.confirmKind === "reset";
 
     const card = document.createElement("div");
-    card.className = "clone-card" + (exp.expired ? " is-expired" : "") + (!c.enable ? " is-disabled" : "") + (isConfirmDel ? " confirming" : "");
+    card.className = "clone-card"
+      + (isMissing ? " is-missing" : ((exp.expired ? " is-expired" : "") + (!c.enable ? " is-disabled" : "")))
+      + (isConfirmDel ? " confirming" : "");
 
     const top = document.createElement("div");
     top.className = "clone-top";
@@ -6917,7 +7019,10 @@ function renderCloneList() {
     tRow.append(nm);
 
     const stTag = document.createElement("span");
-    if (exp.expired) {
+    if (isMissing) {
+      stTag.className = "tag warn";
+      stTag.textContent = "面板上已不存在";
+    } else if (exp.expired) {
       stTag.className = "tag bad";
       stTag.textContent = "已过期";
     } else if (isOver) {
@@ -6946,124 +7051,137 @@ function renderCloneList() {
       meta.append(code);
     }
     hl.append(tRow, meta);
+    top.append(hl);
 
-    const swWrap = document.createElement("div");
-    swWrap.className = "clone-switch-wrap";
-    const swLblText = document.createElement("span");
-    swLblText.textContent = c.enable ? "启用中" : "已停用";
-    const swLbl = document.createElement("label");
-    swLbl.className = "toggle";
-    const sw = document.createElement("input");
-    sw.type = "checkbox";
-    sw.checked = !!c.enable;
-    sw.setAttribute("aria-label", "启用或停用克隆 " + (c.name || ""));
-    sw.addEventListener("change", async () => {
-      const next = !!sw.checked;
-      sw.disabled = true;
-      $("#cl-err").textContent = "";
-      try {
-        await api("clone/update", { id: c.id, enable: next });
-        toast("「" + (c.name || c.email) + "」" + (next ? "已启用" : "已停用"));
-        await loadClones(true);
-      } catch (err) {
-        sw.checked = !next;
-        $("#cl-err").textContent = err.message;
-        alertCat(err);
-      } finally {
-        sw.disabled = false;
-      }
-    });
-    swLbl.append(sw);
-    swWrap.append(swLblText, swLbl);
-    top.append(hl, swWrap);
-
-    // 指标区（用量进度条 + 到期时间）
-    const metrics = document.createElement("div");
-    metrics.className = "clone-metrics";
-
-    const uRow = document.createElement("div");
-    uRow.className = "clone-usage-row";
-    const uMain = document.createElement("b");
-    if (limit > 0) {
-      uMain.textContent = fmtBytes(used) + " / " + fmtBytes(limit) + "（" + Math.round(pct) + "%）";
-      if (isOver) uMain.className = "is-bad";
-      else if (isWarn) uMain.className = "is-warn";
-    } else {
-      uMain.textContent = fmtBytes(used) + " / 不限";
+    if (!isMissing) {
+      const swWrap = document.createElement("div");
+      swWrap.className = "clone-switch-wrap";
+      const swLblText = document.createElement("span");
+      swLblText.textContent = c.enable ? "启用中" : "已停用";
+      const swLbl = document.createElement("label");
+      swLbl.className = "toggle";
+      const sw = document.createElement("input");
+      sw.type = "checkbox";
+      sw.checked = !!c.enable;
+      sw.setAttribute("aria-label", "启用或停用克隆 " + (c.name || ""));
+      sw.addEventListener("change", async () => {
+        const next = !!sw.checked;
+        sw.disabled = true;
+        $("#cl-err").textContent = "";
+        try {
+          await api("clone/update", { id: c.id, enable: next });
+          toast("「" + (c.name || c.email) + "」" + (next ? "已启用" : "已停用"));
+          await loadClones(true);
+        } catch (err) {
+          sw.checked = !next;
+          $("#cl-err").textContent = err.message;
+          alertCat(err);
+        } finally {
+          sw.disabled = false;
+        }
+      });
+      swLbl.append(sw);
+      swWrap.append(swLblText, swLbl);
+      top.append(swWrap);
     }
-    const uSub = document.createElement("span");
-    uSub.className = "clone-usage-sub";
-    uSub.textContent = "↑ " + fmtBytes(c.up) + " · ↓ " + fmtBytes(c.down);
-    uRow.append(uMain, uSub);
-
-    const meter = document.createElement("div");
-    meter.className = "clone-meter" + (limit === 0 ? " unlimited" : "");
-    const bar = document.createElement("i");
-    if (limit > 0) {
-      bar.className = isOver ? "hot" : isWarn ? "warm" : "";
-      bar.style.width = Math.max(pct, used > 0 ? 2 : 0) + "%";
-    }
-    meter.append(bar);
-
-    const eRow = document.createElement("div");
-    eRow.className = "clone-exp-row";
-    const ePill = document.createElement("span");
-    ePill.className = "clone-exp-pill" + (exp.state === "bad" ? " bad" : exp.state === "warn" ? " warn" : exp.state === "ok" ? " ok" : "");
-    ePill.textContent = "到期：" + exp.text;
-    eRow.append(ePill);
-
-    const files = Array.isArray(c.files) ? c.files : [];
-    if (files.length) {
-      const fHint = document.createElement("span");
-      fHint.className = "clone-files-hint";
-      fHint.textContent = "配置文件：" + files.map(configFileLabel).join("、");
-      eRow.append(fHint);
-    }
-
-    metrics.append(uRow, meter, eRow);
 
     // 操作按钮区
     const acts = document.createElement("div");
     acts.className = "clone-acts";
 
-    const primaryFile = files.find(f => /\.ya?ml$/i.test(configFileLabel(f))) || files[0] || null;
-    const shareFile = files.find(f => /分享|link|\.txt$/i.test(configFileLabel(f))) || primaryFile;
-
-    const btnCopy = document.createElement("button");
-    btnCopy.className = "btn mint sm";
-    btnCopy.textContent = "复制配置";
-    btnCopy.onclick = () => copyConfigItem(shareFile);
-
-    const btnDown = document.createElement("button");
-    btnDown.className = "btn ghost sm";
-    btnDown.textContent = "下载配置";
-    btnDown.onclick = () => downloadConfigItem(primaryFile);
-
-    const btnEdit = document.createElement("button");
-    btnEdit.className = "btn ghost sm";
-    btnEdit.textContent = "修改额度";
-    btnEdit.onclick = () => openCloneEdit(c);
-
-    const btnReset = document.createElement("button");
-    btnReset.className = "btn ghost sm";
-    btnReset.textContent = isConfirmReset ? "收起" : "重置流量";
-    btnReset.onclick = () => {
-      if (isConfirmReset) { cl.confirmId = null; cl.confirmKind = ""; }
-      else { cl.confirmId = c.id; cl.confirmKind = "reset"; }
-      renderCloneList();
-    };
-
     const btnDel = document.createElement("button");
     btnDel.className = "btn ghost sm danger-link";
-    btnDel.textContent = isConfirmDel ? "收起" : "删除";
+    btnDel.textContent = isConfirmDel ? "收起" : (isMissing ? "删除记录" : "删除");
     btnDel.onclick = () => {
       if (isConfirmDel) { cl.confirmId = null; cl.confirmKind = ""; }
       else { cl.confirmId = c.id; cl.confirmKind = "delete"; }
       renderCloneList();
     };
 
-    acts.append(btnCopy, btnDown, btnEdit, btnReset, btnDel);
-    card.append(top, metrics, acts);
+    if (isMissing) {
+      const missNote = document.createElement("div");
+      missNote.className = "clone-missing-note";
+      missNote.innerHTML =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>' +
+        '<span>该客户端已在 3x-ui 面板上被手动删除，无法继续读取流量或调整额度。可点击下方「删除记录」清理本地记录与残留配置。</span>';
+      acts.append(btnDel);
+      card.append(top, missNote, acts);
+    } else {
+      // 指标区（用量进度条 + 到期时间）
+      const metrics = document.createElement("div");
+      metrics.className = "clone-metrics";
+
+      const uRow = document.createElement("div");
+      uRow.className = "clone-usage-row";
+      const uMain = document.createElement("b");
+      if (limit > 0) {
+        uMain.textContent = fmtBytes(used) + " / " + fmtBytes(limit) + "（" + Math.round(pct) + "%）";
+        if (isOver) uMain.className = "is-bad";
+        else if (isWarn) uMain.className = "is-warn";
+      } else {
+        uMain.textContent = fmtBytes(used) + " / 不限";
+      }
+      const uSub = document.createElement("span");
+      uSub.className = "clone-usage-sub";
+      uSub.textContent = "↑ " + fmtBytes(c.up) + " · ↓ " + fmtBytes(c.down);
+      uRow.append(uMain, uSub);
+
+      const meter = document.createElement("div");
+      meter.className = "clone-meter" + (limit === 0 ? " unlimited" : "");
+      const bar = document.createElement("i");
+      if (limit > 0) {
+        bar.className = isOver ? "hot" : isWarn ? "warm" : "";
+        bar.style.width = Math.max(pct, used > 0 ? 2 : 0) + "%";
+      }
+      meter.append(bar);
+
+      const eRow = document.createElement("div");
+      eRow.className = "clone-exp-row";
+      const ePill = document.createElement("span");
+      ePill.className = "clone-exp-pill" + (exp.state === "bad" ? " bad" : exp.state === "warn" ? " warn" : exp.state === "ok" ? " ok" : "");
+      ePill.textContent = "到期：" + exp.text;
+      eRow.append(ePill);
+
+      const files = Array.isArray(c.files) ? c.files : [];
+      if (files.length) {
+        const fHint = document.createElement("span");
+        fHint.className = "clone-files-hint";
+        fHint.textContent = "配置文件：" + files.map(configFileLabel).join("、");
+        eRow.append(fHint);
+      }
+
+      metrics.append(uRow, meter, eRow);
+
+      const primaryFile = files.find(f => /\.ya?ml$/i.test(configFileLabel(f))) || files[0] || null;
+      const shareFile = files.find(f => /分享|link|\.txt$/i.test(configFileLabel(f))) || primaryFile;
+
+      const btnCopy = document.createElement("button");
+      btnCopy.className = "btn mint sm";
+      btnCopy.textContent = "复制配置";
+      btnCopy.onclick = () => copyConfigItem(shareFile);
+
+      const btnDown = document.createElement("button");
+      btnDown.className = "btn ghost sm";
+      btnDown.textContent = "下载配置";
+      btnDown.onclick = () => downloadConfigItem(primaryFile);
+
+      const btnEdit = document.createElement("button");
+      btnEdit.className = "btn ghost sm";
+      btnEdit.textContent = "修改额度";
+      btnEdit.onclick = () => openCloneEdit(c);
+
+      const btnReset = document.createElement("button");
+      btnReset.className = "btn ghost sm";
+      btnReset.textContent = isConfirmReset ? "收起" : "重置流量";
+      btnReset.onclick = () => {
+        if (isConfirmReset) { cl.confirmId = null; cl.confirmKind = ""; }
+        else { cl.confirmId = c.id; cl.confirmKind = "reset"; }
+        renderCloneList();
+      };
+
+      acts.append(btnCopy, btnDown, btnEdit, btnReset, btnDel);
+      card.append(top, metrics, acts);
+    }
 
     if (isConfirmReset) {
       const barEl = document.createElement("div");
@@ -7105,8 +7223,12 @@ function renderCloneList() {
       barEl.className = "inline-confirm danger";
       const p = document.createElement("p");
       const strong = document.createElement("strong");
-      strong.textContent = "确认删除克隆「" + (c.name || c.email) + "」？";
-      p.append(strong, " 将仅删除该克隆对应的客户端与配置文件，不影响基础线路及其他用户。");
+      strong.textContent = isMissing
+        ? ("确认删除「" + (c.name || c.email) + "」的本地记录？")
+        : ("确认删除克隆「" + (c.name || c.email) + "」？");
+      p.append(strong, isMissing
+        ? " 该客户端在面板上已不存在，将清理本地克隆记录与残留配置文件。"
+        : " 将仅删除该克隆对应的客户端与配置文件，不影响基础线路及其他用户。");
       const ca = document.createElement("div");
       ca.className = "inline-confirm-acts";
       const noB = document.createElement("button");
@@ -7115,16 +7237,42 @@ function renderCloneList() {
       noB.onclick = () => { cl.confirmId = null; cl.confirmKind = ""; renderCloneList(); };
       const yesB = document.createElement("button");
       yesB.className = "btn danger sm";
-      yesB.textContent = "确认删除";
+      yesB.textContent = isMissing ? "确认删除记录" : "确认删除";
+      const doneMsg = isMissing
+        ? ("已删除记录「" + (c.name || c.email) + "」")
+        : ("已删除克隆「" + (c.name || c.email) + "」");
       yesB.onclick = async () => {
         busy(yesB, true, "删除中…");
+        $("#cl-err").textContent = "";
         try {
           await api("clone/delete", { id: c.id });
           cl.confirmId = null;
           cl.confirmKind = "";
-          toast("已删除克隆「" + (c.name || c.email) + "」");
+          toast(doneMsg);
           await loadClones(true);
         } catch (err) {
+          if (err && err.data && err.data.needConfirm) {
+            cl.confirmId = null;
+            cl.confirmKind = "";
+            renderCloneList();
+            const res = await confirmCloneRestart({
+              title: (isMissing ? "删除记录「" : "删除「") + (c.name || c.email) + "」需要重启 Xray",
+              errText: err.data.err || err.message,
+              yesText: isMissing ? "确认重启并删除记录" : "确认重启并删除",
+              busyText: "删除并重启中…",
+              danger: true,
+              onConfirm: async () => {
+                await api("clone/delete", { id: c.id, confirmRestart: true });
+                toast(doneMsg);
+                await loadClones(true);
+              }
+            });
+            if (res && res.error) {
+              $("#cl-err").textContent = res.error.message;
+              alertCat(res.error);
+            }
+            return;
+          }
           busy(yesB, false, "删除中…");
           $("#cl-err").textContent = err.message;
           alertCat(err);
@@ -7136,6 +7284,61 @@ function renderCloneList() {
     }
 
     box.append(card);
+  });
+}
+
+function confirmCloneRestart(opts) {
+  return new Promise(resolve => {
+    const mask = $("#clone-restart");
+    const titleEl = $("#cr-title");
+    const errEl = $("#cr-err");
+    const cancelBtn = $("#cr-cancel");
+    const confirmBtn = $("#cr-confirm");
+
+    titleEl.textContent = opts.title || "需要重启 Xray 才能生效";
+    errEl.textContent = opts.errText || "该线路带住宅出口，此操作需要重启 Xray，Hy2 会断开几秒后自动重连";
+    confirmBtn.className = "btn" + (opts.danger ? " danger" : "");
+    delete confirmBtn.dataset.t;
+    confirmBtn.textContent = opts.yesText || "确认并继续";
+    confirmBtn.disabled = false;
+    cancelBtn.disabled = false;
+
+    let pending = false;
+    const close = result => {
+      mask.classList.remove("show");
+      cancelBtn.onclick = confirmBtn.onclick = mask.onclick = null;
+      document.removeEventListener("keydown", onKey);
+      resolve(result);
+    };
+    const onKey = e => {
+      if (e.key === "Escape" && !pending) close({ ok: false, canceled: true });
+    };
+    document.addEventListener("keydown", onKey);
+    cancelBtn.onclick = () => { if (!pending) close({ ok: false, canceled: true }); };
+    mask.onclick = e => { if (e.target === mask && !pending) close({ ok: false, canceled: true }); };
+    confirmBtn.onclick = async () => {
+      if (pending) return;
+      if (typeof opts.onConfirm !== "function") {
+        close({ ok: true });
+        return;
+      }
+      pending = true;
+      cancelBtn.disabled = true;
+      busy(confirmBtn, true, opts.busyText || "执行中…");
+      try {
+        await opts.onConfirm();
+        close({ ok: true });
+      } catch (err) {
+        close({ ok: false, error: err });
+      } finally {
+        pending = false;
+        cancelBtn.disabled = false;
+        busy(confirmBtn, false, opts.busyText || "执行中…");
+      }
+    };
+
+    mask.classList.add("show");
+    cancelBtn.focus();
   });
 }
 
@@ -7176,7 +7379,7 @@ async function loadClones(silent) {
     cl.baseLines = Array.isArray(exRes.exits) ? exRes.exits : [];
     cl.clones = Array.isArray(clRes.clones) ? clRes.clones : [];
     renderCloneBaseSelect();
-    $("#cl-sub").textContent = "服务器 " + st.conn.ip + " · 共 " + cl.clones.length + " 份克隆 · 仅操作独立客户端，不重启 Xray。";
+    $("#cl-sub").textContent = "服务器 " + st.conn.ip + " · 共 " + cl.clones.length + " 份克隆 · 独立管理流量与有效期。";
     renderCloneList();
   } catch (err) {
     $("#cl-list").innerHTML = "";
@@ -7198,15 +7401,38 @@ $("#cl-create").addEventListener("click", async () => {
   if (Number.isNaN(totalGB) || totalGB < 0) { $("#cl-add-err").textContent = "流量上限需为大于或等于 0 的数字（0 表示不限）"; $("#cl-gb").focus(); return; }
   if (Number.isNaN(days) || days < 0 || days > 36500) { $("#cl-add-err").textContent = "有效天数需为 0–36500 的整数（0 表示不限期）"; $("#cl-days").focus(); return; }
 
-  busy(btn, true, "创建中…");
-  try {
-    await api("clone/add", { baseLine, name, totalGB, days });
+  const onCreated = async () => {
     $("#cl-name").value = "";
     $("#cl-gb").value = "0";
     $("#cl-days").value = "0";
     toast("已创建克隆「" + name + "」并生成配置文件");
     await loadClones(true);
+  };
+
+  busy(btn, true, "创建中…");
+  try {
+    await api("clone/add", { baseLine, name, totalGB, days });
+    await onCreated();
   } catch (err) {
+    if (err && err.data && err.data.needConfirm) {
+      busy(btn, false, "创建中…");
+      const res = await confirmCloneRestart({
+        title: "创建克隆「" + name + "」需要重启 Xray",
+        errText: err.data.err || err.message,
+        yesText: "确认重启并创建",
+        busyText: "创建并重启中…",
+        danger: false,
+        onConfirm: async () => {
+          await api("clone/add", { baseLine, name, totalGB, days, confirmRestart: true });
+          await onCreated();
+        }
+      });
+      if (res && res.error) {
+        $("#cl-add-err").textContent = res.error.message;
+        alertCat(res.error);
+      }
+      return;
+    }
     $("#cl-add-err").textContent = err.message;
     alertCat(err);
   } finally {
@@ -8971,6 +9197,8 @@ if (MOCK_MODE) {
 
     const mkFile = name => ({ name, path: "输出/203.0.113.10/" + name });
 
+    const residentialBaseLines = new Set(["US-LA", "JP-TYO"]);
+
     let mockClones = qs.get("empty") === "1" ? [] : [
       {
         id: "00000000000000000001",
@@ -8986,6 +9214,19 @@ if (MOCK_MODE) {
           mkFile("家人-手机_clone-US-LA-00000000000000000001.yaml"),
           mkFile("家人-手机_clone-US-LA-00000000000000000001_分享链接.txt")
         ]
+      },
+      {
+        id: "00000000000000000005",
+        name: "旧设备-已手动移除",
+        baseLine: "US-LA",
+        email: "clone-US-LA-00000000000000000005",
+        totalGB: 50 * GB,
+        expiryTime: now + 10 * DAY,
+        up: 0,
+        down: 0,
+        enable: false,
+        missing: true,
+        files: []
       },
       {
         id: "00000000000000000002",
@@ -9152,6 +9393,14 @@ if (MOCK_MODE) {
       // 克隆接口
       if (path === "clone/list") return { ok: true, clones: mockClones };
       if (path === "clone/add") {
+        if (residentialBaseLines.has(body.baseLine) && !body.confirmRestart) {
+          return {
+            ok: false,
+            needConfirm: true,
+            restartsXray: true,
+            err: "该线路带住宅出口，创建克隆需要重启 Xray，Hy2 会断开几秒后自动重连"
+          };
+        }
         const id = String(++seq).padStart(20, "0");
         const email = "clone-" + (body.baseLine || "VPS") + "-" + id;
         const fname = (body.name || id) + "_" + email + ".yaml";
@@ -9189,6 +9438,15 @@ if (MOCK_MODE) {
         return { ok: true };
       }
       if (path === "clone/delete") {
+        const target = mockClones.find(c => c.id === body.id);
+        if (target && residentialBaseLines.has(target.baseLine) && !body.confirmRestart) {
+          return {
+            ok: false,
+            needConfirm: true,
+            restartsXray: true,
+            err: "该线路带住宅出口，删除克隆需要重启 Xray，Hy2 会断开几秒后自动重连"
+          };
+        }
         mockClones = mockClones.filter(c => c.id !== body.id);
         return { ok: true };
       }
