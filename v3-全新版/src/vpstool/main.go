@@ -308,7 +308,13 @@ func mergedConfigs(clients []PClient, inbounds []Inbound, serverIP, outDir strin
 
 func exportAll(p *Panel, serverIP, outDir string, selected []string, log func(string)) ([]string, error) {
 	time.Sleep(500 * time.Millisecond)
+	cloneMu.Lock()
+	defer cloneMu.Unlock()
 	clients, err := p.Clients()
+	if err != nil {
+		return nil, err
+	}
+	clients, err = excludeRoutedClones(clients, serverIP)
 	if err != nil {
 		return nil, err
 	}

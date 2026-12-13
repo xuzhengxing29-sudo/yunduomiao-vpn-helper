@@ -210,15 +210,15 @@ type parsedClashDoc struct {
 		DNSHijack           []string `yaml:"dns-hijack"`
 	} `yaml:"tun"`
 	DNS struct {
-		Enable            bool     `yaml:"enable"`
-		IPv6              *bool    `yaml:"ipv6"`
-		EnhancedMode      string   `yaml:"enhanced-mode"`
-		RespectRules      bool     `yaml:"respect-rules"`
-		DefaultNameserver []string `yaml:"default-nameserver"`
-		ProxyServerNS     []string `yaml:"proxy-server-nameserver"`
-		Nameserver        []string `yaml:"nameserver"`
-		Fallback          []string `yaml:"fallback"`
-		NameserverPolicy  any      `yaml:"nameserver-policy"`
+		Enable            bool           `yaml:"enable"`
+		IPv6              *bool          `yaml:"ipv6"`
+		EnhancedMode      string         `yaml:"enhanced-mode"`
+		RespectRules      bool           `yaml:"respect-rules"`
+		DefaultNameserver []string       `yaml:"default-nameserver"`
+		ProxyServerNS     []string       `yaml:"proxy-server-nameserver"`
+		Nameserver        []string       `yaml:"nameserver"`
+		Fallback          []string       `yaml:"fallback"`
+		NameserverPolicy  map[string]any `yaml:"nameserver-policy"`
 	} `yaml:"dns"`
 	Proxies []struct {
 		Name        string         `yaml:"name"`
@@ -433,6 +433,133 @@ func TestCloneRoutesYAMLAndFileReadWhitelist(t *testing.T) {
 	}
 }
 
+func TestClonePreflightBeforeRestart(t *testing.T) {
+	env := newV32TestEnv(t)
+	env.mock.bases[0].InboundIDs = []int{99}
+	before, _ := json.Marshal(env.mock.xray)
+	for _, tc := range []struct{ payload, message string }{
+		{`{"baseLine":"home","name":"回国一","hardened":true}`, "回国线路不支持防泄露模板，请关闭防泄露后生成"},
+		{`{"baseLine":"home","name":"回国二","routes":["direct"],"hardened":true,"mode":"cn-direct","confirmRestart":true}`, "回国线路不支持防泄露模板，请关闭防泄露后生成"},
+		{`{"baseLine":"base","name":"无匹配入站","routes":["r-us"],"hardened":true}`, "原线路没有与所选中转匹配的入站"},
+	} {
+		resp := postJSON(t, env.app.cloneHandler("add"), "/api/clone/add", tc.payload)
+		if resp["ok"] != false || resp["err"] != tc.message || resp["needConfirm"] != nil {
+			t.Fatalf("unexpected preflight response: %v", resp)
+		}
+	}
+	after, _ := json.Marshal(env.mock.xray)
+	if !slices.Equal(before, after) || len(env.mock.order) != 0 || env.mock.restarts != 0 {
+		t.Fatal("failed preflight changed panel state")
+	}
+	for _, path := range []string{env.clonePath, env.app.sess.outDir} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("unexpected disk changes after preflight: %v", err)
+		}
+	}
+}
+
+func TestOrdinaryCloneModeAndChinaRouting(t *testing.T) {
+	env := newV32TestEnv(t)
+	for _, payload := range []string{
+		`{"baseLine":"home","name":"回国","routes":["r-us"],"hardened":false,"mode":"global"}`,
+		`{"baseLine":"VPS","name":"普通","mode":"cn-direct"}`,
+		`{"baseLine":"VPS","name":"默认","routes":["direct"]}`,
+	} {
+		resp := postJSON(t, env.app.cloneHandler("add"), "/api/clone/add", payload)
+		clone := asObj(resp["clone"])
+		if resp["ok"] != true || clone["mode"] != "" {
+			t.Fatalf("ordinary clone must return an empty mode: %v", resp)
+		}
+		if clone["baseLine"] == "home" {
+			files := clone["files"].([]any)
+			content, err := os.ReadFile(getStr(asObj(files[0]), "path"))
+			if err != nil || !strings.Contains(string(content), clashRulesChina) {
+				t.Fatalf("ordinary China rules lost: %v", err)
+			}
+		}
+	}
+	data, err := os.ReadFile(env.clonePath)
+	if err != nil || strings.Contains(string(data), `"mode"`) {
+		t.Fatalf("ordinary clone mode persisted: %s (%v)", data, err)
+	}
+	stale := strings.Replace(string(data), `"baseLine":`, `"mode":"global","baseLine":`, 1)
+	if err := os.WriteFile(env.clonePath, []byte(stale), 0600); err != nil {
+		t.Fatal(err)
+	}
+	list := postJSON(t, env.app.cloneHandler("list"), "/api/clone/list", "{}")
+	for _, clone := range list["clones"].([]any) {
+		if asObj(clone)["mode"] != "" {
+			t.Fatalf("stale ordinary mode in list: %v", clone)
+		}
+	}
+}
+
+func TestExportAndDeleteRoutedClone(t *testing.T) {
+	env := newV32TestEnv(t)
+	sess := env.app.sess
+	add := func(req cloneRequest) cloneView {
+		t.Helper()
+		resp, err := runClone(env.app.panel, sess, "add", req, env.clonePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp["clone"].(cloneView)
+	}
+	custom := add(cloneRequest{BaseLine: "VPS", Name: "只选中转", Routes: []string{"r-us"}, Hardened: true})
+	direct := add(cloneRequest{BaseLine: "VPS", Name: "只选直连", Routes: []string{"direct"}})
+	legacy := add(cloneRequest{BaseLine: "VPS", Name: "旧克隆"})
+	for _, selected := range [][]string{nil, {custom.Email, direct.Email, legacy.Email}} {
+		files, err := exportAll(env.app.panel, sess.info.IP, sess.outDir, selected, nil)
+		if err != nil || !slices.Contains(files, legacy.Files[0].Path) {
+			t.Fatalf("legacy export failed: %v %v", err, files)
+		}
+		merged := false
+		for _, file := range files {
+			content, err := os.ReadFile(file)
+			if err != nil || strings.Contains(string(content), custom.Name) || strings.Contains(string(content), direct.Name) {
+				t.Fatalf("unexpected export: %s (%v)", filepath.Base(file), err)
+			}
+			if strings.HasSuffix(file, "_合并.yaml") && strings.Contains(string(content), legacy.Name) {
+				merged = true
+			}
+		}
+		if !merged {
+			t.Fatal("missing merged legacy export")
+		}
+		for _, view := range []cloneView{custom, direct} {
+			for _, file := range view.Files {
+				if _, err := os.Stat(filepath.Join(sess.outDir, file.Name)); !os.IsNotExist(err) {
+					t.Fatalf("unexpected root copy: %s", file.Name)
+				}
+			}
+		}
+	}
+	stale := filepath.Join(sess.outDir, "旧名_"+custom.Email)
+	remove := []string{stale + ".yaml", stale + "_分享链接.txt"}
+	keep := []string{stale + ".txt", stale + "-other.yaml", stale + "_VPS.yaml", filepath.Join(sess.outDir, "其他", custom.Files[0].Name)}
+	for _, path := range slices.Concat(remove, keep) {
+		if err := writePrivateFile(path, []byte("fixture")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runClone(env.app.panel, sess, "delete", cloneRequest{ID: custom.ID}, env.clonePath); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range append(remove, custom.Files[0].Path, custom.Files[1].Path) {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("left stale clone file: %s", filepath.Base(path))
+		}
+	}
+	for _, path := range append(keep, legacy.Files[0].Path, direct.Files[0].Path) {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("unrelated file lost: %v", err)
+		}
+	}
+	if env.mock.clones[custom.Email] != nil || env.mock.clones[direct.Email] == nil || env.mock.clones[legacy.Email] == nil {
+		t.Fatal("wrong panel client removed")
+	}
+}
+
 func TestCloneRejectsInvalidRelayIDsAndModes(t *testing.T) {
 	env := newV32TestEnv(t)
 
@@ -540,9 +667,30 @@ func TestHardenedClashTemplateAndExistingBuildersUnchanged(t *testing.T) {
 				t.Fatalf("hardened YAML parse failed: %v\n%s", err, out)
 			}
 
-			// IPv6 顶层与 DNS 均关闭
-			if doc.IPv6 == nil || *doc.IPv6 || doc.DNS.IPv6 == nil || *doc.DNS.IPv6 {
-				t.Fatalf("ipv6 must be false at root and dns: root=%v dns=%v", doc.IPv6, doc.DNS.IPv6)
+			if doc.IPv6 == nil || !*doc.IPv6 || doc.DNS.IPv6 == nil || *doc.DNS.IPv6 {
+				t.Fatalf("ipv6 must be true at root and false in dns: root=%v dns=%v", doc.IPv6, doc.DNS.IPv6)
+			}
+			if !strings.Contains(out, "IPv6 由 TUN 接管后一律拒绝") || !strings.Contains(out, "只有局域网域名") ||
+				strings.Contains(out, "首次需要下载 geo 数据库，国内网络可能失败，失败时请改用全部走代理") != tc.wantCN {
+				t.Fatal("missing or incorrect hardening guidance")
+			}
+			policy := doc.DNS.NameserverPolicy
+			if len(policy) != 2 || policy["+.lan"] != "system" || policy["+.local"] != "system" {
+				t.Fatalf("unexpected local DNS exceptions: %v", policy)
+			}
+			record := cloneRecord{Hardened: true, Mode: tc.mode}
+			if err := checkCloneClash(out, lines, record); err != nil {
+				t.Fatal(err)
+			}
+			for _, unsafe := range []string{
+				strings.Replace(out, "ipv6: true", "ipv6: false", 1),
+				strings.Replace(out, "ipv6: false", "ipv6: true", 1),
+				strings.Replace(out, "'+.lan': system", "'+.lan': system\n    '+.example': system", 1),
+				strings.Replace(out, "DST-PORT,853,REJECT", "DST-PORT,853,DIRECT", 1),
+			} {
+				if checkCloneClash(unsafe, lines, record) == nil {
+					t.Fatal("accepted unsafe hardened configuration")
+				}
 			}
 
 			// TUN 字段齐全
@@ -592,8 +740,7 @@ func TestHardenedClashTemplateAndExistingBuildersUnchanged(t *testing.T) {
 				t.Fatalf("unexpected proxy-groups: %+v", doc.ProxyGroups)
 			}
 
-			// 规则：局域网与私有地址直连，IPv6 拒绝，global 其余全走 PROXY，cn-direct 含 GEOIP,CN,DIRECT
-			for _, required := range []string{
+			wantRules := []string{
 				"IP-CIDR6,::/0,REJECT,no-resolve",
 				"DOMAIN-SUFFIX,lan,DIRECT",
 				"DOMAIN-SUFFIX,local,DIRECT",
@@ -602,18 +749,15 @@ func TestHardenedClashTemplateAndExistingBuildersUnchanged(t *testing.T) {
 				"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
 				"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
 				"IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
-				"MATCH,PROXY",
-			} {
-				if !slices.Contains(doc.Rules, required) {
-					t.Fatalf("missing required rule %q in %v", required, doc.Rules)
-				}
+				"IP-CIDR,100.64.0.0/10,DIRECT,no-resolve",
+				"DST-PORT,853,REJECT",
 			}
-			if doc.Rules[len(doc.Rules)-1] != "MATCH,PROXY" {
-				t.Fatalf("last rule must be MATCH,PROXY, got %q", doc.Rules[len(doc.Rules)-1])
+			if tc.wantCN {
+				wantRules = append(wantRules, "GEOSITE,cn,DIRECT", "GEOIP,CN,DIRECT")
 			}
-			hasCNRule := slices.Contains(doc.Rules, "GEOIP,CN,DIRECT")
-			if hasCNRule != tc.wantCN {
-				t.Fatalf("GEOIP,CN,DIRECT presence = %v, want %v (rules=%v)", hasCNRule, tc.wantCN, doc.Rules)
+			wantRules = append(wantRules, "MATCH,PROXY")
+			if !slices.Equal(doc.Rules, wantRules) {
+				t.Fatalf("rules=%v, want %v", doc.Rules, wantRules)
 			}
 			if tc.wantCN && !doc.GeodataMode {
 				t.Fatal("cn-direct mode must enable geodata-mode")
@@ -623,7 +767,7 @@ func TestHardenedClashTemplateAndExistingBuildersUnchanged(t *testing.T) {
 			if exec.Command("python", "-c", "import yaml").Run() == nil {
 				cmd := exec.Command("python", "-c", `import sys, yaml
 cfg = yaml.safe_load(sys.stdin.buffer.read())
-assert cfg["ipv6"] is False and cfg["dns"]["ipv6"] is False
+assert cfg["ipv6"] is True and cfg["dns"]["ipv6"] is False
 assert cfg["find-process-mode"] == "off"
 assert cfg["tun"]["stack"] == "mixed" and cfg["tun"]["dns-hijack"] == ["any:53", "tcp://any:53"]
 assert "DIRECT" not in cfg["proxy-groups"][0]["proxies"]
@@ -828,6 +972,9 @@ func TestLegacyCloneCompatibilityAndRelayUsage(t *testing.T) {
 		t.Fatalf("r-us usage mismatch: %+v", us)
 	}
 	for _, c := range us.Clones {
+		if c.FallbackDirect != (c.ID == idUSFB || c.ID == idShared) {
+			t.Fatalf("incorrect usage fallbackDirect: %+v", c)
+		}
 		wantShared := c.ID == idShared
 		if c.Shared != wantShared {
 			t.Fatalf("r-us clone %s shared=%v, want %v", c.Name, c.Shared, wantShared)
