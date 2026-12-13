@@ -1,0 +1,374 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"go.yaml.in/yaml/v3"
+)
+
+const airportLimit = 4 << 20
+
+type airportNode struct {
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Region string `json:"region"`
+	UDP    bool   `json:"udp"`
+}
+
+var airportHTTP = &http.Client{
+	Timeout: 15 * time.Second,
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 || req.URL.User != nil || (via[0].URL.Scheme == "https" && req.URL.Scheme != "https") {
+			return http.ErrUseLastResponse
+		}
+		req.Header.Del("Referer")
+		return nil
+	},
+}
+
+func maskAirportSource(raw string) string {
+	if raw == "" {
+		return "本地文件"
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return "***"
+	}
+	return parsed.Scheme + "://***/***"
+}
+
+func fetchAirport(ctx context.Context, raw string) ([]map[string]any, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+	if err != nil || req.URL.Hostname() == "" || req.URL.User != nil || (req.URL.Scheme != "http" && req.URL.Scheme != "https") {
+		return nil, errors.New("请填写有效的 HTTP 或 HTTPS 订阅链接")
+	}
+	req.Header.Set("User-Agent", "clash.meta")
+	resp, err := airportHTTP.Do(req)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, errors.New("拉取订阅超时，请稍后重试")
+		}
+		return nil, errors.New("无法拉取订阅，请检查网络和订阅链接")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("拉取订阅失败（HTTP %d）", resp.StatusCode)
+	}
+	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+		return nil, errors.New("订阅返回了 HTML 网页，请检查链接或订阅是否失效")
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, airportLimit+1))
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, errors.New("读取订阅超时，请稍后重试")
+		}
+		return nil, errors.New("读取订阅失败，请稍后重试")
+	}
+	return parseAirport(string(data))
+}
+
+func airportBase64(text string) (string, bool) {
+	text = strings.NewReplacer("-", "+", "_", "/", "\n", "", "\r", "").Replace(text)
+	codec := base64.RawStdEncoding
+	if strings.HasSuffix(text, "=") {
+		codec = base64.StdEncoding
+	}
+	data, err := codec.DecodeString(text)
+	return string(data), err == nil && utf8.Valid(data)
+}
+
+func parseAirport(text string) ([]map[string]any, error) {
+	if len(text) > airportLimit {
+		return nil, errors.New("订阅内容过大，最大为 4 MiB")
+	}
+	text = strings.TrimSpace(strings.TrimPrefix(text, "\ufeff"))
+	if text == "" {
+		return nil, errors.New("订阅内容为空")
+	}
+	if !strings.Contains(text, ":") && !strings.HasPrefix(text, "<") {
+		decoded, ok := airportBase64(text)
+		if !ok {
+			return nil, errors.New("订阅不是有效的 Base64、链接列表或 Clash YAML")
+		}
+		text = strings.TrimSpace(decoded)
+	}
+	if strings.HasPrefix(text, "<") {
+		return nil, errors.New("订阅内容是 HTML 网页，请使用订阅链接")
+	}
+	var config struct {
+		Proxies []map[string]any `yaml:"proxies"`
+	}
+	if airportLinks.MatchString(text) {
+		for line := range strings.SplitSeq(text, "\n") {
+			line = strings.TrimSpace(line)
+			if !airportLinks.MatchString(line) {
+				continue
+			}
+			proxy := airportLink(line)
+			if proxy == nil {
+				return nil, errors.New("节点链接格式有误，请检查订阅内容")
+			}
+			if getStr(proxy, "name") == "" {
+				proxy["name"] = fmt.Sprintf("节点 %d", len(config.Proxies)+1)
+			}
+			config.Proxies = append(config.Proxies, proxy)
+		}
+	} else {
+		decoder := yaml.NewDecoder(strings.NewReader(text))
+		if decoder.Decode(&config) != nil || decoder.Decode(new(any)) != io.EOF {
+			return nil, errors.New("无法解析 Clash YAML，请检查文件格式和缩进")
+		}
+	}
+	if len(config.Proxies) == 0 {
+		return nil, errors.New("订阅中没有可用的代理节点")
+	}
+	seen := map[string]bool{}
+	for _, proxy := range config.Proxies {
+		name, _ := proxy["name"].(string)
+		kind, _ := proxy["type"].(string)
+		server, _ := proxy["server"].(string)
+		port, _ := strconv.Atoi(fmt.Sprint(proxy["port"]))
+		if strings.TrimSpace(name) == "" || !airportType.MatchString(kind) || strings.TrimSpace(server) == "" || port < 1 || port > 65535 {
+			return nil, errors.New("节点名称、类型、服务器或端口无效")
+		}
+		if seen[name] {
+			return nil, errors.New("订阅包含重名节点，请先修改节点名称")
+		}
+		seen[name] = true
+		proxy["port"] = port
+	}
+	return config.Proxies, nil
+}
+
+var (
+	airportLinks   = regexp.MustCompile(`(?im)^(ss|vmess|vless|trojan|hysteria2|hy2)://`)
+	airportType    = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,32}$`)
+	airportFlag    = regexp.MustCompile(`[🇦-🇿]{2}`)
+	airportWords   = regexp.MustCompile(`[A-Za-z]+`)
+	airportRegions = map[string]string{
+		"hong kong": "HK", "hongkong": "HK", "japan": "JP", "tokyo": "JP", "osaka": "JP", "singapore": "SG",
+		"taiwan": "TW", "taipei": "TW", "korea": "KR", "seoul": "KR", "united states": "US", "america": "US",
+		"los angeles": "US", "new york": "US", "united kingdom": "GB", "britain": "GB", "london": "GB", "germany": "DE",
+		"france": "FR", "canada": "CA", "australia": "AU", "russia": "RU", "india": "IN", "thailand": "TH",
+		"vietnam": "VN", "malaysia": "MY", "philippines": "PH", "indonesia": "ID", "turkey": "TR", "brazil": "BR",
+		"netherlands": "NL", "switzerland": "CH", "sweden": "SE", "china": "CN", "macau": "MO", "macao": "MO",
+		"澳门": "MO", "澳門": "MO", "臺灣": "TW", "台灣": "TW", "韓國": "KR", "美國": "US", "英國": "GB",
+	}
+)
+
+func airportRegion(name string) string {
+	if flag := airportFlag.FindString(name); flag != "" {
+		return labelCountry(flag)
+	}
+	for _, item := range cnKeywords {
+		if strings.Contains(name, item.kw) {
+			return item.code
+		}
+	}
+	words := " " + strings.Join(airportWords.FindAllString(strings.ToLower(name), -1), " ") + " "
+	region, first := "", len(name)+len(words)
+	for keyword, code := range airportRegions {
+		index := strings.Index(words, " "+keyword+" ")
+		if keyword[0] >= utf8.RuneSelf {
+			index = strings.Index(name, keyword)
+		}
+		if index >= 0 && index < first {
+			region, first = code, index
+		}
+	}
+	if region != "" {
+		return region
+	}
+	for _, word := range strings.Fields(strings.ToUpper(words)) {
+		if code := codeAlias[word]; code != "" {
+			return code
+		}
+		if len(word) == 2 && strings.Contains(" HK JP SG TW KR US GB DE FR CA AU RU IN TH VN MY PH ID TR BR NL CH SE CN MO NZ AR AE ZA ES IT PL FI NO MX IL IE AT BE PT DK UA CZ ", " "+word+" ") {
+			return word
+		}
+	}
+	return ""
+}
+
+func describeAirportNode(proxy map[string]any) airportNode {
+	name, kind := getStr(proxy, "name"), getStr(proxy, "type")
+	udp, _ := strconv.ParseBool(fmt.Sprint(proxy["udp"]))
+	return airportNode{Name: name, Type: kind, Region: airportRegion(name), UDP: udp || kind == "hysteria2" || kind == "hysteria" || kind == "tuic"}
+}
+
+func airportLink(line string) map[string]any {
+	scheme, body, _ := strings.Cut(line, "://")
+	kind := strings.ToLower(scheme)
+	if kind == "vmess" {
+		return airportVMess(body)
+	}
+	if kind == "ss" {
+		return airportSS(body)
+	}
+	parsed, err := url.Parse(line)
+	if err != nil || parsed.User == nil || parsed.User.Username() == "" {
+		return nil
+	}
+	query := parsed.Query()
+	if kind == "hy2" {
+		kind = "hysteria2"
+	}
+	proxy := map[string]any{"name": parsed.Fragment, "server": parsed.Hostname(), "port": parsed.Port(), "type": kind, "udp": true}
+	if kind == "vless" {
+		proxy["uuid"] = parsed.User.Username()
+		if flow := query.Get("flow"); flow != "" {
+			proxy["flow"] = flow
+		}
+		security := query.Get("security")
+		proxy["tls"] = security == "tls" || security == "reality"
+		if security == "reality" {
+			if query.Get("pbk") == "" {
+				return nil
+			}
+			proxy["reality-opts"] = map[string]any{"public-key": query.Get("pbk"), "short-id": query.Get("sid")}
+			proxy["client-fingerprint"] = "chrome"
+		}
+	} else {
+		password, _ := url.PathUnescape(parsed.User.String())
+		proxy["password"] = password
+	}
+	if kind == "hysteria2" {
+		for _, key := range []string{"obfs", "obfs-password", "mport"} {
+			if value := query.Get(key); value != "" {
+				if key == "mport" {
+					key = "ports"
+				}
+				proxy[key] = value
+			}
+		}
+	} else {
+		airportTransport(proxy, query.Get("type"), query.Get("host"), query.Get("path"), query.Get("serviceName"))
+	}
+	airportTLS(proxy, query.Get("sni"), query.Get("fp"), query.Get("alpn"))
+	if query.Get("insecure") == "1" || query.Get("allowInsecure") == "1" {
+		proxy["skip-cert-verify"] = true
+	}
+	return proxy
+}
+
+func airportTLS(proxy map[string]any, sni, fingerprint, alpn string) {
+	if sni != "" {
+		if proxy["type"] == "trojan" || proxy["type"] == "hysteria2" {
+			proxy["sni"] = sni
+		} else {
+			proxy["servername"] = sni
+		}
+	}
+	if fingerprint != "" {
+		proxy["client-fingerprint"] = fingerprint
+	}
+	if alpn != "" {
+		proxy["alpn"] = strings.Split(alpn, ",")
+	}
+}
+
+func airportTransport(proxy map[string]any, network, host, path, service string) {
+	if network == "" || network == "raw" {
+		network = "tcp"
+	}
+	proxy["network"] = network
+	switch network {
+	case "ws":
+		opts := map[string]any{"path": path}
+		if host != "" {
+			opts["headers"] = map[string]any{"Host": host}
+		}
+		proxy["ws-opts"] = opts
+	case "grpc":
+		if service == "" {
+			service = path
+		}
+		proxy["grpc-opts"] = map[string]any{"grpc-service-name": service}
+	case "h2":
+		proxy["h2-opts"] = map[string]any{"path": path, "host": strings.Split(host, ",")}
+	}
+}
+
+func airportVMess(body string) map[string]any {
+	payload, _, _ := strings.Cut(body, "#")
+	decoded, ok := airportBase64(payload)
+	var config map[string]any
+	if !ok || json.Unmarshal([]byte(decoded), &config) != nil || getStr(config, "id") == "" {
+		return nil
+	}
+	cipher := getStr(config, "scy")
+	if cipher == "" {
+		cipher = "auto"
+	}
+	aid, _ := strconv.Atoi(getStr(config, "aid"))
+	proxy := map[string]any{"name": getStr(config, "ps"), "type": "vmess", "server": getStr(config, "add"), "port": getStr(config, "port"), "uuid": getStr(config, "id"), "alterId": aid, "cipher": cipher, "tls": getStr(config, "tls") == "tls", "udp": true}
+	airportTransport(proxy, getStr(config, "net"), getStr(config, "host"), getStr(config, "path"), "")
+	airportTLS(proxy, getStr(config, "sni"), getStr(config, "fp"), getStr(config, "alpn"))
+	return proxy
+}
+
+func airportSS(body string) map[string]any {
+	rest, fragment, _ := strings.Cut(body, "#")
+	address, rawQuery, _ := strings.Cut(rest, "?")
+	if !strings.Contains(address, "@") {
+		decoded, ok := airportBase64(address)
+		if !ok {
+			return nil
+		}
+		address = decoded
+	}
+	at := strings.LastIndex(address, "@")
+	if at < 1 {
+		return nil
+	}
+	credentials, err := url.PathUnescape(address[:at])
+	if err != nil {
+		return nil
+	}
+	if !strings.Contains(credentials, ":") {
+		credentials, _ = airportBase64(credentials)
+	}
+	cipher, password, _ := strings.Cut(credentials, ":")
+	parsed, err := url.Parse("ss://" + address[at+1:])
+	if err != nil || cipher == "" || password == "" {
+		return nil
+	}
+	name, _ := url.PathUnescape(fragment)
+	proxy := map[string]any{"name": name, "type": "ss", "server": parsed.Hostname(), "port": parsed.Port(), "cipher": cipher, "password": password, "udp": true}
+	query, _ := url.ParseQuery(rawQuery)
+	if plugin := query.Get("plugin"); plugin != "" {
+		parts := strings.Split(plugin, ";")
+		opts := map[string]any{}
+		for _, part := range parts[1:] {
+			key, value, hasValue := strings.Cut(part, "=")
+			if key == "obfs" {
+				key = "mode"
+			} else if key == "obfs-host" {
+				key = "host"
+			}
+			if hasValue {
+				opts[key] = value
+			} else {
+				opts[key] = true
+			}
+		}
+		pluginName := parts[0]
+		if pluginName == "obfs-local" {
+			pluginName = "obfs"
+		}
+		proxy["plugin"], proxy["plugin-opts"] = pluginName, opts
+	}
+	return proxy
+}
