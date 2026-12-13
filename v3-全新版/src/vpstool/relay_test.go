@@ -99,6 +99,66 @@ func (mock *fakeRelaySSH) RunStdin(_ string, script string) (string, error) {
 
 type relayPanel struct{}
 
+func TestRealityCompatRepairRollback(t *testing.T) {
+	dir := t.TempDir()
+	old := map[string]string{
+		"line.yaml":     "proxies:\r\n  - name: test\r\n    type: vless\r\n    reality-opts:\r\n      short-id: \"01\"\r\n  - name: second\r\n    reality-opts:\r\n      support-x25519mlkem768: false\r\n",
+		"line_分享链接.txt": "vless://test@203.0.113.4:443/?security=reality&sid=01#label\nhysteria2://example\n",
+		"other.txt":     "reality-opts:\n",
+	}
+	for name, text := range old {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	finding := realityCompatibility(dir)
+	if finding.Fix != "reality_compat" || finding.Rollback == "" || finding.RestartsXray || finding.Status != "warn" {
+		t.Fatal(finding)
+	}
+	for range 2 {
+		if err := RunFix(nil, nil, dir, finding.Fix, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := realityCompatibility(dir)
+	if after.Status != "ok" || after.Rollback != finding.Rollback {
+		t.Fatal(after)
+	}
+	for name, text := range old {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "line.yaml" && strings.Count(string(data), "support-x25519mlkem768: true") != 2 {
+			t.Fatal("not all nodes repaired")
+		}
+		if name == "line_分享链接.txt" && (!strings.Contains(string(data), "support-x25519mlkem768=1#label") || !strings.HasSuffix(string(data), "hysteria2://example\n")) {
+			t.Fatal("bad URI repair")
+		}
+		if name == "other.txt" && string(data) != text {
+			t.Fatal("unrelated file modified")
+		}
+	}
+	if err := RunFix(nil, nil, dir, after.Rollback, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range old {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(data) != text {
+			t.Fatal("rollback mismatch")
+		}
+	}
+	if err := RunFix(nil, nil, dir, finding.Fix, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "line.yaml"), []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RunFix(nil, nil, dir, finding.Rollback, nil); err == nil {
+		t.Fatal("overwrote a later export")
+	}
+}
+
 func TestRealityKeyShareInConfigAndLink(t *testing.T) {
 	inbounds := []Inbound{{Enable: true, Protocol: "vless", Port: 443, Stream: json.RawMessage(`{"security":"reality"}`)}}
 	for _, ports := range []*RelayPorts{nil, {TCP443: 1443}} {

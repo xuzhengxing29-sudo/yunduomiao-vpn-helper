@@ -1,10 +1,12 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,13 +16,15 @@ import (
 )
 
 type Finding struct {
-	ID     string `json:"id"`
-	Group  string `json:"group"`
-	Title  string `json:"title"`
-	Status string `json:"status"`
-	Detail string `json:"detail"`
-	Advice string `json:"advice"`
-	Fix    string `json:"fix"`
+	ID           string `json:"id"`
+	Group        string `json:"group"`
+	Title        string `json:"title"`
+	Status       string `json:"status"`
+	Detail       string `json:"detail"`
+	Advice       string `json:"advice"`
+	Fix          string `json:"fix"`
+	Rollback     string `json:"rollback,omitempty"`
+	RestartsXray bool   `json:"restartsXray,omitempty"`
 }
 
 type doctor struct {
@@ -721,7 +725,171 @@ func (d *doctor) checkSecurity() {
 	}
 }
 
+const keyShareOption = "support-x25519mlkem768"
+
+func compatibleReality(name, text string) string {
+	newline := "\n"
+	if strings.Contains(text, "\r\n") {
+		newline = "\r\n"
+	}
+	lines := strings.Split(text, newline)
+	if strings.HasSuffix(name, ".txt") {
+		for index, line := range lines {
+			if !strings.HasPrefix(line, "vless://") {
+				continue
+			}
+			link, err := url.Parse(line)
+			if err != nil {
+				continue
+			}
+			query := link.Query()
+			if query.Get("security") != "reality" || query.Get(keyShareOption) == "1" || query.Get(keyShareOption) == "true" {
+				continue
+			}
+			query.Set(keyShareOption, "1")
+			link.RawQuery = query.Encode()
+			lines[index] = link.String()
+		}
+	} else {
+		for index, line := range lines {
+			if strings.TrimSpace(line) != "reality-opts:" {
+				continue
+			}
+			indent := strings.TrimSuffix(line, "reality-opts:") + "  "
+			found := false
+			last := index
+			for next := index + 1; next < len(lines) && strings.HasPrefix(lines[next], indent); next++ {
+				last = next
+				if strings.HasPrefix(strings.TrimSpace(lines[next]), keyShareOption+":") {
+					lines[next] = indent + keyShareOption + ": true"
+					found = true
+				}
+			}
+			if !found {
+				lines[last] += newline + indent + keyShareOption + ": true"
+			}
+		}
+	}
+	return strings.Join(lines, newline)
+}
+
+type configEdit struct {
+	Name   string
+	Before string
+	After  string `json:"-"`
+	Digest [32]byte
+}
+
+func localConfigEdits(dir string, transform func(string, string) string) ([]configEdit, error) {
+	if dir == "" {
+		return nil, errors.New("未指定输出目录")
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, errors.New("无法读取输出目录")
+	}
+	var changes []configEdit
+	for _, file := range files {
+		name := file.Name()
+		if !file.Type().IsRegular() || (!strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, "_分享链接.txt")) {
+			continue
+		}
+		data, err := readOutputFile(dir, name)
+		if err != nil {
+			return nil, err
+		}
+		before := string(data)
+		if after := transform(name, before); after != before {
+			changes = append(changes, configEdit{name, before, after, sha256.Sum256([]byte(after))})
+		}
+	}
+	return changes, nil
+}
+
+func configBackup(dir, key string) string {
+	return filepath.Join(dir, fmt.Sprintf(".ydm-%x.bak", sha256.Sum256([]byte(key))))
+}
+
+func applyConfigEdits(dir, key string, changes []configEdit) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	backup := configBackup(dir, key)
+	data, err := json.Marshal(changes)
+	if err != nil {
+		return err
+	}
+	if err := writePrivateFile(backup, data); err != nil {
+		return errors.New("无法备份配置，未执行修复")
+	}
+	for _, change := range changes {
+		current, err := readOutputFile(dir, change.Name)
+		if err != nil || string(current) != change.Before || writePrivateFile(filepath.Join(dir, change.Name), []byte(change.After)) != nil {
+			return errors.New("配置已变更或写入失败，已保留修复前备份，请检查后回滚")
+		}
+	}
+	return nil
+}
+
+func undoConfigEdits(dir, key string) error {
+	backup := configBackup(dir, key)
+	info, err := os.Lstat(backup)
+	if dir == "" || err != nil || !info.Mode().IsRegular() {
+		return errors.New("没有可用的回滚备份")
+	}
+	data, err := os.ReadFile(backup)
+	var changes []configEdit
+	if err != nil || json.Unmarshal(data, &changes) != nil || len(changes) == 0 {
+		return errors.New("无法读取回滚备份")
+	}
+	for _, change := range changes {
+		if filepath.Base(change.Name) != change.Name || (!strings.HasSuffix(change.Name, ".yaml") && !strings.HasSuffix(change.Name, "_分享链接.txt")) {
+			return errors.New("备份文件名无效")
+		}
+		current, err := readOutputFile(dir, change.Name)
+		if err != nil || (string(current) != change.Before && sha256.Sum256(current) != change.Digest) {
+			return errors.New("修复后配置又被修改或移除，已停止回滚以免覆盖新配置")
+		}
+	}
+	for _, change := range changes {
+		if err := writePrivateFile(filepath.Join(dir, change.Name), []byte(change.Before)); err != nil {
+			return errors.New("恢复文件失败，请检查目录写入权限后重试")
+		}
+	}
+	return os.Remove(backup)
+}
+
+func realityCompatibility(dir string) Finding {
+	finding := Finding{ID: "reality_compat", Group: "配置文件", Title: "Clash / mihomo 的 Reality 兼容性", Status: "ok", Detail: "未发现缺少混合密钥交换参数的旧配置。"}
+	changes, err := localConfigEdits(dir, compatibleReality)
+	if err != nil {
+		finding.Status, finding.Detail = "warn", err.Error()
+	} else if len(changes) > 0 {
+		finding.Status = "warn"
+		finding.Detail = fmt.Sprintf("%d 个配置或分享链接缺少混合密钥交换参数，Clash/mihomo 客户端可能连不上新版 Reality，Hy2 不受影响。", len(changes))
+		finding.Fix = "reality_compat"
+		finding.Advice = "先备份，再更新本机配置及分享链接；不重启 Xray。修复后请将新配置重新导入 Clash，并更新已分享的链接。"
+	}
+	if info, err := os.Lstat(configBackup(dir, "reality_compat")); err == nil && info.Mode().IsRegular() {
+		finding.Advice = "已备份旧配置，可回滚。请把更新后的配置重新导入 Clash。"
+		finding.Rollback = "reality_compat_rollback"
+	} else if finding.Fix != "" {
+		finding.Rollback = "reality_compat_rollback"
+	}
+	return finding
+}
+
+func configBody(text string) string {
+	if strings.HasPrefix(text, "# 生成时间：") {
+		_, text, _ = strings.Cut(text, "\n")
+	}
+	return text
+}
+
 func (d *doctor) checkLocal() {
+	if d.outDir != "" {
+		d.findings = append(d.findings, realityCompatibility(d.outDir))
+	}
 	if d.env["T443"] == "yes" {
 		addr := d.info.IP + ":443"
 		if strings.Contains(d.info.IP, ":") {
@@ -757,7 +925,7 @@ func (d *doctor) checkLocal() {
 				continue
 			}
 			b, err := os.ReadFile(cf.basePath + ".yaml")
-			if err != nil || string(b) != cf.clashYAML {
+			if err != nil || (configBody(string(b)) != configBody(cf.clashYAML) && compatibleReality(".yaml", string(b)) == string(b)) {
 				outdated = append(outdated, filepath.Base(cf.basePath+".yaml"))
 			}
 		}
@@ -1013,6 +1181,13 @@ func Diagnose(r *Remote, info *ServerInfo, outDir string, log func(string)) ([]F
 			warnCount++
 		}
 	}
+	for index := range d.findings {
+		finding := &d.findings[index]
+		finding.RestartsXray = fixNeedsRestart[finding.Fix] || finding.Fix == "restart" || finding.Fix == "xui"
+		if finding.RestartsXray {
+			finding.Advice += " 修复会重启 Xray，Hy2 会断开几秒后自动重连。"
+		}
+	}
 	summary := fmt.Sprintf("检测完成：%d 个问题，%d 个建议。", badCount, warnCount)
 	return d.findings, summary, nil
 }
@@ -1022,6 +1197,14 @@ func RunFix(r *Remote, info *ServerInfo, outDir string, fix string, log func(str
 		return fixRelayRules(info.IP, id)
 	}
 	switch fix {
+	case "reality_compat":
+		changes, err := localConfigEdits(outDir, compatibleReality)
+		if err != nil {
+			return err
+		}
+		return applyConfigEdits(outDir, fix, changes)
+	case "reality_compat_rollback":
+		return undoConfigEdits(outDir, "reality_compat")
 	case "bbr":
 		_, err := runTuneScript(r, doctorEnableBBRScript)
 		return err
