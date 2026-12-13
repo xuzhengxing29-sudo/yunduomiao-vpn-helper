@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -365,5 +366,145 @@ func BuildClashMulti(groups []exitGroup, china bool) string {
 		b.WriteString(clashRules)
 	}
 	_ = utf8.RuneCountInString
+	return b.String()
+}
+
+// 防泄露模板的分流模式。
+const (
+	hardenedModeGlobal    = "global"
+	hardenedModeCNDirect  = "cn-direct"
+	hardenedTestURL       = "https://www.gstatic.com/generate_204"
+	hardenedTestURLChina  = "https://www.baidu.com"
+	hardenedFakeIPRange   = "198.18.0.1/16"
+	hardenedDoHPrimary    = "https://1.1.1.1/dns-query"
+	hardenedDoHSecondary  = "https://8.8.8.8/dns-query"
+	hardenedBootstrapDNS1 = "1.1.1.1"
+	hardenedBootstrapDNS2 = "8.8.8.8"
+)
+
+// hardenedLANRules 是防泄露模板里直连的局域网和私有地址，放在规则最前面（IPv6 拒绝之后）。
+var hardenedLANRules = []string{
+	"DOMAIN-SUFFIX,lan,DIRECT",
+	"DOMAIN-SUFFIX,local,DIRECT",
+	"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+	"IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+	"IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+	"IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+	"IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+}
+
+// hardenedRules 返回防泄露模板的规则（按顺序）。
+func hardenedRules(mode string) []string {
+	rules := append([]string{"IP-CIDR6,::/0,REJECT,no-resolve"}, hardenedLANRules...)
+	if mode == hardenedModeCNDirect {
+		rules = append(rules, "GEOIP,CN,DIRECT")
+	}
+	return append(rules, "MATCH,PROXY")
+}
+
+// BuildClashHardened 生成写死防泄露规则的配置：只含 lines 里的线路，PROXY 分组里没有 DIRECT，
+// 虚拟网卡接管全部流量，DNS 只用经代理发出的 DoH，关闭 IPv6。不影响 BuildClash/BuildClashMulti。
+func BuildClashHardened(label string, lines []lineInfo, mode string, china bool) string {
+	if mode != hardenedModeCNDirect {
+		mode = hardenedModeGlobal
+	}
+	testURL := hardenedTestURL
+	if china {
+		testURL = hardenedTestURLChina
+	}
+	modeDesc := "全局（除局域网外全部走代理）"
+	if mode == hardenedModeCNDirect {
+		modeDesc = "国内直连（中国 IP 直连，其余走代理）"
+	}
+	var names, nameJSONs, blocks []string
+	for _, li := range lines {
+		names = append(names, li.Name)
+		nameJSON, _ := json.Marshal(li.Name)
+		nameJSONs = append(nameJSONs, string(nameJSON))
+		blocks = append(blocks, li.Clash)
+	}
+	groupName := label
+	if groupName == "" || groupName == "PROXY" || groupName == "DIRECT" || groupName == "REJECT" || slices.Contains(names, groupName) {
+		groupName = "自动切换"
+	}
+	groupJSON, _ := json.Marshal(groupName)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, `# 生成时间：%s
+# 防泄露配置 · 分流模式：%s
+# 线路（按顺序自动切换）：%s
+#
+# ！！！必须在 Clash Verge 里打开「虚拟网卡模式」（TUN），否则下面的防泄露设置不生效！！！
+# 防 WebRTC 泄露：虚拟网卡接管全部 TCP/UDP（浏览器 WebRTC 用的 UDP 也只能走代理），
+#   同时关闭 IPv6（IPv6 一律拒绝），网页只能看到出口 IP，看不到本机真实 IP。
+# 防 DNS 泄露：DNS 查询只用 DoH，并按规则经代理发出；不使用运营商 DNS；53 端口的查询全部被接管。
+# PROXY 分组里没有 DIRECT，线路全部不可用时直接断网，不会退回直连。
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: false
+unified-delay: true
+tcp-concurrent: true
+find-process-mode: off
+`, time.Now().Format("2006-01-02 15:04"), modeDesc, strings.Join(names, " → "))
+	if mode == hardenedModeCNDirect {
+		b.WriteString(`geodata-mode: true
+geox-url:
+  geoip: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geoip.dat"
+  geosite: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/geosite.dat"
+  mmdb: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@release/country.mmdb"
+`)
+	}
+	fmt.Fprintf(&b, `
+sniffer:
+  enable: true
+  sniff:
+    HTTP: {ports: [80, 8080-8880], override-destination: true}
+    TLS: {ports: [443, 8443]}
+    QUIC: {ports: [443, 8443]}
+
+tun:
+  enable: true
+  stack: mixed
+  auto-route: true
+  strict-route: true
+  auto-detect-interface: true
+  dns-hijack: ["any:53", "tcp://any:53"]
+
+dns:
+  enable: true
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: %s
+  fake-ip-filter: ['*.lan', '+.local', '+.msftconnecttest.com', '+.msftncsi.com', 'time.*.com', 'ntp.*.com']
+  respect-rules: true
+  default-nameserver: [%s, %s]
+  proxy-server-nameserver: ['%s', '%s']
+  nameserver: ['%s', '%s']
+
+proxies:
+%s
+
+proxy-groups:
+  - name: PROXY
+    type: select
+    proxies: [%s]
+  - name: %s
+    type: fallback
+    proxies: [%s]
+    url: %s
+    interval: 120
+    timeout: 3000
+    max-failed-times: 2
+    lazy: false
+
+rules:
+`, hardenedFakeIPRange, hardenedBootstrapDNS1, hardenedBootstrapDNS2, hardenedDoHPrimary, hardenedDoHSecondary,
+		hardenedDoHPrimary, hardenedDoHSecondary, strings.Join(blocks, "\n"),
+		strings.Join(append([]string{string(groupJSON)}, nameJSONs...), ", "), string(groupJSON), strings.Join(nameJSONs, ", "), testURL)
+	for _, rule := range hardenedRules(mode) {
+		b.WriteString("  - " + rule + "\n")
+	}
 	return b.String()
 }

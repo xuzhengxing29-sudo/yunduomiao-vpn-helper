@@ -247,6 +247,7 @@ func (a *App) routes() http.Handler {
 	reg("/api/relay/add", a.apiRelayAdd)
 	reg("/api/relay/delete", a.apiRelayDelete)
 	reg("/api/relay/check", a.apiRelayCheck)
+	reg("/api/relay/usage", a.apiRelayUsage)
 	reg("/api/airport/import", a.apiAirportImport)
 	reg("/api/airport/list", a.apiAirportList)
 	reg("/api/airport/delete", a.apiAirportDelete)
