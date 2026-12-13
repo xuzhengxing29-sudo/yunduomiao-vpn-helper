@@ -127,16 +127,10 @@ func saveRelays(records []Relay) error {
 	if err != nil {
 		return err
 	}
-	file, err := os.CreateTemp(exeDir(), ".ydm-relay-*")
-	if err == nil {
-		defer os.Remove(file.Name())
-		_, err = file.Write(data)
-		closeErr := file.Close()
-		if err == nil && closeErr == nil && os.Rename(file.Name(), relayPath()) == nil {
-			return nil
-		}
+	if writePrivateFile(relayPath(), data) != nil {
+		return errors.New("无法保存中转.json，请检查程序目录写入权限")
 	}
-	return errors.New("无法保存中转.json，请检查程序目录写入权限")
+	return nil
 }
 
 func landingRelays(records []Relay, landing, id string) []Relay {

@@ -287,7 +287,29 @@ func TestCloneDirectNoRestartAndFailureRollbacks(t *testing.T) {
 		t.Fatalf("direct delete touched routing or restarted Xray: ops=%v restarts=%d", mock.ops, mock.restarts)
 	}
 
-	// 2. 住宅出口克隆：加客户端失败时回滚路由与克隆.json。
+	// 2. 住宅出口克隆：未确认时 HTTP 接口返回 needConfirm 且不改状态；改路由失败时不创建客户端也不写记录。
+	recorder := httptest.NewRecorder()
+	app.cloneHandler("add")(recorder, httptest.NewRequest(http.MethodPost, "/api/clone/add", strings.NewReader(`{"baseLine":"base","name":"待确认"}`)))
+	var httpPrompt map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &httpPrompt); err != nil ||
+		httpPrompt["ok"] != false || httpPrompt["needConfirm"] != true || httpPrompt["restartsXray"] != true ||
+		!strings.Contains(fmt.Sprint(httpPrompt["err"]), "需要重启 Xray，Hy2 会断开几秒后自动重连") {
+		t.Fatalf("unexpected HTTP add confirm prompt: %s", recorder.Body.String())
+	}
+
+	mock.ops, mock.failXraySave = nil, true
+	if _, err := runClone(app.panel, app.sess, "add", cloneRequest{BaseLine: "base", Name: "路由失败", ConfirmRestart: true}, path); err == nil {
+		t.Fatal("expected xray save error")
+	}
+	mock.failXraySave = false
+	if !slices.Equal(mock.ops, []string{"xray/update"}) || mock.added != nil || mock.restarts != 0 {
+		t.Fatalf("unexpected ops after SaveXray failure: ops=%v restarts=%d", mock.ops, mock.restarts)
+	}
+	if list, err := runClone(app.panel, app.sess, "list", cloneRequest{}, path); err != nil || len(list["clones"].([]cloneView)) != 0 {
+		t.Fatalf("records not rolled back after SaveXray failure: %v %v", list, err)
+	}
+
+	// 3. 住宅出口克隆：加客户端失败时回滚路由与克隆.json。
 	mock.ops, mock.failClientAdd = nil, true
 	if _, err := runClone(app.panel, app.sess, "add", cloneRequest{BaseLine: "base", Name: "回滚A", ConfirmRestart: true}, path); err == nil {
 		t.Fatal("expected add client error")
@@ -345,7 +367,7 @@ func TestCloneValidationAndMissingPanelClient(t *testing.T) {
 	app, mock := newCloneTestApp(t, true)
 	path := filepath.Join(t.TempDir(), "克隆.json")
 
-	for _, invalid := range []string{"", "   ", ".", "..", " . ", " .. ", "🇺🇸 .", "🇺🇸 ..", "a/b", `a\b`, "a:b", "test[CN]", "bad\nname"} {
+	for _, invalid := range []string{"", "   ", ".", "..", " . ", " .. ", "🇺🇸 .", "🇺🇸 ..", "a/b", `a\b`, "a:b", "朋友~1", "test[CN]", "bad\nname"} {
 		if _, err := runClone(app.panel, app.sess, "add", cloneRequest{BaseLine: "VPS", Name: invalid}, path); err == nil {
 			t.Fatalf("accepted invalid clone name %q", invalid)
 		}
@@ -397,6 +419,33 @@ func TestCloneValidationAndMissingPanelClient(t *testing.T) {
 	listed, err = runClone(app.panel, app.sess, "list", cloneRequest{}, path)
 	if err != nil || len(listed["clones"].([]cloneView)) != 0 {
 		t.Fatalf("orphan record remains: %v %v", listed, err)
+	}
+
+	// 直连克隆在面板被手动删除后：list 标记 missing:true，delete 无需 confirmRestart 且不重启 Xray。
+	mock.restarts = 0
+	directRes, err := runClone(app.panel, app.sess, "add", cloneRequest{BaseLine: "VPS", Name: "直连孤儿"}, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directClone := directRes["clone"].(cloneView)
+	mock.added = nil
+	listed, err = runClone(app.panel, app.sess, "list", cloneRequest{}, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clones = listed["clones"].([]cloneView)
+	if len(clones) != 1 || !clones[0].Missing {
+		t.Fatalf("direct missing clone mismatch: %+v", clones)
+	}
+	if _, err := runClone(app.panel, app.sess, "delete", cloneRequest{ID: directClone.ID}, path); err != nil {
+		t.Fatalf("deleting direct missing client failed: %v", err)
+	}
+	if mock.restarts != 0 {
+		t.Fatalf("deleting direct missing client restarted Xray: %d", mock.restarts)
+	}
+	listed, err = runClone(app.panel, app.sess, "list", cloneRequest{}, path)
+	if err != nil || len(listed["clones"].([]cloneView)) != 0 {
+		t.Fatalf("direct orphan record remains: %v %v", listed, err)
 	}
 }
 
@@ -526,7 +575,7 @@ func TestReadOutputFile(t *testing.T) {
 			t.Fatalf("apiFileRead rejected allowed %q: %s", allowed, recorder.Body.String())
 		}
 	}
-	for _, blocked := range []string{"../outside.yaml", "输出/调试日志.txt", "输出/203.0.113.10/运行日志.txt", "输出/崩溃日志.txt", "输出/203.0.113.10/面板信息.txt", "输出/line~1.yaml"} {
+	for _, blocked := range []string{"../outside.yaml", "输出/调试日志.txt", "输出/203.0.113.10/运行日志.txt", "输出/崩溃日志.txt", "输出/203.0.113.10/面板信息.txt", "输出/line~1.yaml", "输出/line~1_分享链接.txt", "输出/203011~1/line.yaml"} {
 		recorder := httptest.NewRecorder()
 		(&App{}).apiFileRead(recorder, httptest.NewRequest(http.MethodPost, "/api/file/read", strings.NewReader(`{"path":"`+blocked+`"}`)))
 		if !strings.Contains(recorder.Body.String(), `"ok":false`) {

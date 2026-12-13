@@ -1302,7 +1302,10 @@ func (target relayRealityTarget) repairProxy(proxy *yaml.Node) bool {
 	}
 	options, wanted := yamlField(proxy, "reality-opts"), yamlField(target.proxy, "reality-opts")
 	if options == nil || options.Kind != yaml.MappingNode {
-		return setYAMLField(proxy, "reality-opts", wanted)
+		if setYAMLField(proxy, "reality-opts", wanted) {
+			changed = true
+		}
+		return changed
 	}
 	for _, key := range []string{"public-key", "short-id"} {
 		if setYAMLField(options, key, yamlField(wanted, key)) {
@@ -1415,6 +1418,7 @@ func relayYAMLFinding(entry Relay, local *doctor) Finding {
 	changes, err := relayYAMLEdits(entry, local)
 	if err != nil {
 		finding.Status, finding.Detail = "info", err.Error()
+		finding.Advice = "缺少可供核对的落地机配置或本地导出文件，暂不能自动修复，请先连接落地机并重新导出配置。"
 	} else if len(changes) > 0 {
 		finding.Status, finding.Detail = "warn", "本机中转节点与面板生成的 Reality 参数不一致。"
 		finding.Fix = "relay_tcp_yaml:" + entry.ID
