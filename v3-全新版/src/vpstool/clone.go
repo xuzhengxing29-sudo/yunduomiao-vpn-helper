@@ -452,7 +452,7 @@ func runClone(panel *Panel, sess *session, action string, req cloneRequest, path
 		}
 		record := cloneRecord{ID: randHex(10), Name: strings.TrimSpace(req.Name), BaseLine: base.Email}
 		record.Email = record.email()
-		if !record.valid() || clients[record.Email].Email != "" {
+		if !record.valid() || strings.Contains(record.Name, "~") || clients[record.Email].Email != "" {
 			return nil, errors.New("克隆名称为空、过长或含非法字符")
 		}
 		record.TotalGB, _ = fields["totalGB"].(int64)
