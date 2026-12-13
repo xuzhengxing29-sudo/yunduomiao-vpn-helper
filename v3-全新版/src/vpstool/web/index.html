@@ -3446,8 +3446,78 @@ label.f > span.port-field-ok,
   gap:6px;
   flex:none;
 }
+.ap-warnings{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  margin-bottom:12px;
+}
+.ap-warning-item{
+  display:flex;
+  align-items:flex-start;
+  gap:9px;
+  padding:10px 13px;
+  border-radius:var(--radius-sm);
+  background:var(--warn-bg);
+  border:1px solid var(--warn-border);
+  color:var(--warn);
+  font-size:12.5px;
+  line-height:1.55;
+  font-weight:500;
+}
+.ap-warning-item.is-secret{
+  background:var(--bad-bg);
+  border-color:var(--bad-border);
+  color:var(--bad);
+  font-weight:600;
+}
+.ap-warning-item svg{
+  width:16px;
+  height:16px;
+  flex:none;
+  margin-top:2px;
+}
 
 /* ================= 体检结果增强 ================= */
+.dr-reimport-banner{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+  padding:13px 16px;
+  margin-bottom:16px;
+  border-radius:var(--radius);
+  background:var(--ok-bg);
+  border:1px solid var(--ok-border);
+  box-shadow:var(--shadow-xs);
+}
+.dr-reimport-l{
+  display:flex;
+  align-items:flex-start;
+  gap:10px;
+  min-width:0;
+  flex:1;
+}
+.dr-reimport-l svg{
+  width:18px;
+  height:18px;
+  color:var(--ok);
+  flex:none;
+  margin-top:2px;
+}
+.dr-reimport-l b{
+  display:block;
+  font-size:13.5px;
+  color:var(--ok);
+  margin-bottom:2px;
+}
+.dr-reimport-l p{
+  margin:0;
+  font-size:12.5px;
+  color:var(--text);
+  line-height:1.55;
+}
 .fd .dot svg{width:13px;height:13px}
 .fd-title-row{
   display:flex;
@@ -3880,6 +3950,7 @@ label.f > span.port-field-ok,
       <section class="screen" id="s-doctor">
         <h1 id="dr-title">检测结果</h1>
         <p class="sub" id="dr-sub"></p>
+        <div class="dr-reimport-banner" id="dr-reimport-banner" hidden></div>
         <div class="score" id="dr-score"></div>
         <div id="dr-list"></div>
         <div id="dr-rollbacks" hidden></div>
@@ -4302,6 +4373,7 @@ label.f > span.port-field-ok,
             </h2>
             <button class="btn mint sm" data-open>打开文件夹</button>
           </div>
+          <div class="ap-warnings" id="ap-result-warnings" hidden></div>
           <ul class="built-files" id="ap-result-files"></ul>
         </div>
       </section>
@@ -4578,7 +4650,7 @@ label.f > span.port-field-ok,
   <h2 id="ce-title">修改克隆额度</h2>
   <label class="switch"><input type="checkbox" id="ce-enable"><span>启用这份克隆</span></label>
   <label class="f"><span>流量上限 (GB)<em>填 0 表示不限流量</em></span><input class="in" id="ce-gb" inputmode="decimal" placeholder="0"></label>
-  <label class="f"><span>有效天数<em>从今天起计算；填 0 表示不限期</em></span><input class="in" id="ce-days" inputmode="numeric" placeholder="0"></label>
+  <label class="f"><span>有效天数<em>留空保持原到期时间；填 0 表示不限期</em></span><input class="in" id="ce-days" inputmode="numeric" placeholder="留空保持不变"></label>
   <p class="hint" id="ce-meta" style="margin:0 0 12px"></p>
   <div class="err" id="ce-err"></div>
   <div class="actions"><button class="btn ghost" id="ce-cancel">取消</button><button class="btn" id="ce-save">保存修改</button></div>
@@ -4660,6 +4732,7 @@ const st = {
   jobBack: null,
   running: false,
   fixing: false,
+  lastFixes: [],
   settings: {
     bbr: true,
     swap: true,
@@ -4992,6 +5065,12 @@ async function pollConnStatus() {
     if (nextState === "connected") {
       st.everConnected = true;
       st.manualDisconnect = false;
+      if (!st.conn && nextServer) {
+        const parts = nextServer.split("@");
+        const ip = parts.length > 1 ? parts[1] : parts[0];
+        const user = parts.length > 1 ? parts[0] : "root";
+        st.conn = { ip, user, os: "", xui: true };
+      }
     } else if (nextState === "disconnected") {
       if ((prevState === "connected" || prevState === "reconnecting") && !st.manualDisconnect) {
         st.conn = null;
@@ -6611,36 +6690,54 @@ function configFilePath(item) {
 }
 
 async function resolveConfigContent(item) {
-  if (!item) return null;
+  if (!item) throw new Error("未找到对应的配置文件");
   if (typeof item === "object" && typeof item.content === "string") {
     return { name: configFileLabel(item), content: item.content };
   }
   const path = configFilePath(item);
-  if (!path) return null;
-  try {
-    const r = await api("file/read", { path });
-    if (r && typeof r.content === "string") {
-      return { name: r.name || configFileLabel(item), content: r.content };
-    }
-  } catch (e) {}
-  return null;
+  if (!path) throw new Error("配置文件路径为空");
+  const r = await api("file/read", { path });
+  if (r && typeof r.content === "string") {
+    return { name: r.name || configFileLabel(item), content: r.content };
+  }
+  throw new Error("未能读取配置文件内容");
+}
+
+async function writeClipboardText(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch (e) {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.cssText = "position:fixed;top:-9999px;left:-9999px;opacity:0";
+  document.body.appendChild(ta);
+  ta.select();
+  const ok = document.execCommand && document.execCommand("copy");
+  ta.remove();
+  if (!ok) throw new Error("复制失败，请检查剪贴板权限");
 }
 
 async function copyConfigItem(item, fallbackText) {
-  const resolved = await resolveConfigContent(item);
-  const text = (resolved && resolved.content) || fallbackText || configFilePath(item);
-  if (!text) { toast("暂无可复制的配置内容", "err"); return; }
   try {
-    await navigator.clipboard.writeText(text);
-    toast(resolved ? ("已复制「" + resolved.name + "」内容") : "已复制配置信息到剪贴板");
+    let resolved = null;
+    if (item) {
+      resolved = await resolveConfigContent(item);
+    }
+    const text = (resolved && resolved.content) || fallbackText || "";
+    if (!text) { toast("暂无可复制的配置内容", "err"); return; }
+    await writeClipboardText(text);
+    toast(resolved ? ("已复制「" + resolved.name + "」内容") : "已复制配置内容到剪贴板");
   } catch (err) {
-    toast("复制失败，请检查剪贴板权限", "err");
+    toast(err && err.message ? err.message : "读取或复制配置失败", "err");
   }
 }
 
 async function downloadConfigItem(item) {
-  const resolved = await resolveConfigContent(item);
-  if (resolved && typeof resolved.content === "string") {
+  try {
+    const resolved = await resolveConfigContent(item);
     const blob = new Blob([resolved.content], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -6651,13 +6748,8 @@ async function downloadConfigItem(item) {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast("已开始下载「" + (resolved.name || "config.yaml") + "」");
-    return;
-  }
-  try {
-    await api("open");
-    toast("文件已保存在输出目录，已为你打开文件夹");
   } catch (err) {
-    toast("请前往输出文件夹查看「" + configFileLabel(item) + "」");
+    toast(err && err.message ? err.message : "下载配置文件失败", "err");
   }
 }
 
@@ -6667,7 +6759,8 @@ const cl = {
   clones: [],
   confirmId: null,
   confirmKind: "",
-  editing: null
+  editing: null,
+  editingOrig: null
 };
 
 function resetCloneState() {
@@ -6676,6 +6769,7 @@ function resetCloneState() {
   cl.confirmId = null;
   cl.confirmKind = "";
   cl.editing = null;
+  cl.editingOrig = null;
 }
 
 function fmtDateYMD(ms) {
@@ -6722,7 +6816,10 @@ function renderCloneBaseSelect() {
   const sel = $("#cl-base");
   const prev = sel.value;
   sel.innerHTML = "";
-  const list = cl.baseLines || [];
+  const cloneEmails = new Set((cl.clones || []).map(c => c.email).filter(Boolean));
+  const raw = cl.baseLines || [];
+  const filtered = raw.filter(x => !cloneEmails.has(x.email));
+  const list = filtered.length ? filtered : raw;
   if (!list.length) {
     const opt = document.createElement("option");
     opt.value = "VPS";
@@ -6865,9 +6962,7 @@ function renderCloneList() {
       sw.disabled = true;
       $("#cl-err").textContent = "";
       try {
-        const gbVal = limit > 0 ? +(limit / (1 << 30)).toFixed(2) : 0;
-        const daysVal = exp.expired ? 0 : exp.daysLeft;
-        await api("clone/update", { id: c.id, totalGB: gbVal, days: daysVal, enable: next });
+        await api("clone/update", { id: c.id, enable: next });
         toast("「" + (c.name || c.email) + "」" + (next ? "已启用" : "已停用"));
         await loadClones(true);
       } catch (err) {
@@ -6937,7 +7032,7 @@ function renderCloneList() {
     const btnCopy = document.createElement("button");
     btnCopy.className = "btn mint sm";
     btnCopy.textContent = "复制配置";
-    btnCopy.onclick = () => copyConfigItem(shareFile, c.shareLink || (c.name + " · " + (c.email || "")));
+    btnCopy.onclick = () => copyConfigItem(shareFile);
 
     const btnDown = document.createElement("button");
     btnDown.className = "btn ghost sm";
@@ -7101,7 +7196,7 @@ $("#cl-create").addEventListener("click", async () => {
   if (!baseLine) { $("#cl-add-err").textContent = "请先选择基础线路"; return; }
   if (!name) { $("#cl-add-err").textContent = "请填写克隆名称，例如 家人-手机"; $("#cl-name").focus(); return; }
   if (Number.isNaN(totalGB) || totalGB < 0) { $("#cl-add-err").textContent = "流量上限需为大于或等于 0 的数字（0 表示不限）"; $("#cl-gb").focus(); return; }
-  if (Number.isNaN(days) || days < 0) { $("#cl-add-err").textContent = "有效天数需为大于或等于 0 的整数（0 表示不限期）"; $("#cl-days").focus(); return; }
+  if (Number.isNaN(days) || days < 0 || days > 36500) { $("#cl-add-err").textContent = "有效天数需为 0–36500 的整数（0 表示不限期）"; $("#cl-days").focus(); return; }
 
   busy(btn, true, "创建中…");
   try {
@@ -7123,10 +7218,12 @@ function openCloneEdit(c) {
   cl.editing = c;
   const limit = Number(c.totalGB) || 0;
   const exp = cloneExpiryInfo(c.expiryTime);
+  const gbStr = limit > 0 ? String(+(limit / (1 << 30)).toFixed(2)) : "0";
+  cl.editingOrig = { gbStr, enable: !!c.enable };
   $("#ce-title").textContent = "修改额度 · " + (c.name || c.email);
   $("#ce-enable").checked = !!c.enable;
-  $("#ce-gb").value = limit > 0 ? String(+(limit / (1 << 30)).toFixed(2)) : "0";
-  $("#ce-days").value = exp.expired ? "0" : String(exp.daysLeft || 0);
+  $("#ce-gb").value = gbStr;
+  $("#ce-days").value = "";
   $("#ce-meta").textContent = "当前已用：" + fmtBytes((Number(c.up) || 0) + (Number(c.down) || 0)) + " · 到期状态：" + exp.text;
   $("#ce-err").textContent = "";
   $("#clone-edit").classList.add("show");
@@ -7143,14 +7240,34 @@ $("#ce-save").addEventListener("click", async () => {
   if (!c) return;
   const btn = $("#ce-save");
   $("#ce-err").textContent = "";
-  const totalGB = parseFloat($("#ce-gb").value.trim() || "0");
-  const days = parseInt($("#ce-days").value.trim() || "0", 10);
+  const gbRaw = $("#ce-gb").value.trim();
+  const daysRaw = $("#ce-days").value.trim();
   const enable = !!$("#ce-enable").checked;
-  if (Number.isNaN(totalGB) || totalGB < 0) { $("#ce-err").textContent = "流量上限请填写大于或等于 0 的数字"; return; }
-  if (Number.isNaN(days) || days < 0) { $("#ce-err").textContent = "有效天数请填写大于或等于 0 的整数"; return; }
+  const payload = { id: c.id };
+  const orig = cl.editingOrig || { gbStr: "", enable: !!c.enable };
+
+  if (gbRaw !== "") {
+    const totalGB = parseFloat(gbRaw);
+    if (Number.isNaN(totalGB) || totalGB < 0) { $("#ce-err").textContent = "流量上限请填写大于或等于 0 的数字"; return; }
+    if (gbRaw !== orig.gbStr) payload.totalGB = totalGB;
+  }
+  if (daysRaw !== "") {
+    if (!/^\d+$/.test(daysRaw)) { $("#ce-err").textContent = "有效天数请填写 0–36500 的整数"; return; }
+    const days = parseInt(daysRaw, 10);
+    if (days < 0 || days > 36500) { $("#ce-err").textContent = "有效天数应为 0–36500 天"; return; }
+    payload.days = days;
+  }
+  if (enable !== orig.enable) {
+    payload.enable = enable;
+  }
+  if (Object.keys(payload).length <= 1) {
+    cloneEditClose();
+    toast("未修改任何项");
+    return;
+  }
   busy(btn, true, "保存中…");
   try {
-    await api("clone/update", { id: c.id, totalGB, days, enable });
+    await api("clone/update", payload);
     cloneEditClose();
     toast("克隆额度已更新");
     await loadClones(true);
@@ -7162,6 +7279,35 @@ $("#ce-save").addEventListener("click", async () => {
 });
 
 // ---------- 机场跳板 ----------
+const AIRPORT_REGION_NAMES = {
+  HK: "香港", JP: "日本", SG: "新加坡", TW: "台湾", KR: "韩国", US: "美国",
+  GB: "英国", DE: "德国", FR: "法国", CA: "加拿大", AU: "澳大利亚", RU: "俄罗斯",
+  IN: "印度", TH: "泰国", VN: "越南", MY: "马来西亚", PH: "菲律宾", ID: "印度尼西亚",
+  TR: "土耳其", BR: "巴西", NL: "荷兰", CH: "瑞士", SE: "瑞典", CN: "中国",
+  MO: "澳门", NZ: "新西兰", AR: "阿根廷", AE: "阿联酋", ZA: "南非", ES: "西班牙",
+  IT: "意大利", PL: "波兰", FI: "芬兰", NO: "挪威", MX: "墨西哥", IL: "以色列",
+  IE: "爱尔兰", AT: "奥地利", BE: "比利时", PT: "葡萄牙", DK: "丹麦", UA: "乌克兰",
+  CZ: "捷克"
+};
+
+function airportRegionCode(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const up = s.toUpperCase();
+  if (AIRPORT_REGION_NAMES[up]) return up;
+  if (/^[A-Z]{2}$/.test(up)) return up;
+  for (const [code, label] of Object.entries(AIRPORT_REGION_NAMES)) {
+    if (label === s) return code;
+  }
+  return s;
+}
+
+function airportRegionLabel(raw) {
+  const code = airportRegionCode(raw);
+  if (!code) return "其他";
+  return AIRPORT_REGION_NAMES[code] || code;
+}
+
 const ap = {
   importMode: "url",
   fileText: "",
@@ -7170,12 +7316,13 @@ const ap = {
   activeId: "",
   confirmDeleteId: null,
   buildMode: "nodes",
-  regionFilter: "全部",
+  regionFilter: "ALL",
   search: "",
   udpOnly: false,
   selectedNodes: new Set(),
   selectedRegion: "",
-  builtFiles: []
+  builtFiles: [],
+  builtWarnings: []
 };
 
 function getActiveAirport() {
@@ -7185,9 +7332,9 @@ function getActiveAirport() {
 function groupAirportNodes(nodes) {
   const map = new Map();
   (nodes || []).forEach(n => {
-    const reg = (n.region || "其他").trim() || "其他";
-    if (!map.has(reg)) map.set(reg, []);
-    map.get(reg).push(n);
+    const code = airportRegionCode(n.region);
+    if (!map.has(code)) map.set(code, []);
+    map.get(code).push(n);
   });
   return map;
 }
@@ -7217,7 +7364,7 @@ function renderAirportList() {
   if (!getActiveAirport()) {
     ap.activeId = list[0].id;
     ap.selectedNodes.clear();
-    ap.regionFilter = "全部";
+    ap.regionFilter = "ALL";
     ap.selectedRegion = "";
   }
 
@@ -7226,6 +7373,7 @@ function renderAirportList() {
     const udpCnt = nodes.filter(n => n.udp).length;
     const isActive = a.id === ap.activeId;
     const isConfirm = ap.confirmDeleteId === a.id;
+    const isLocalFile = String(a.source || "").startsWith("本地文件");
 
     const card = document.createElement("div");
     card.className = "ap-card" + (isActive ? " on" : "");
@@ -7233,7 +7381,7 @@ function renderAirportList() {
       if (ap.activeId !== a.id) {
         ap.activeId = a.id;
         ap.selectedNodes.clear();
-        ap.regionFilter = "全部";
+        ap.regionFilter = "ALL";
         ap.selectedRegion = "";
         renderAirportList();
         renderAirportNodesPanel();
@@ -7274,31 +7422,40 @@ function renderAirportList() {
     acts.className = "ap-card-acts";
     acts.onclick = e => e.stopPropagation();
 
-    const btnRef = document.createElement("button");
-    btnRef.className = "btn ghost sm";
-    btnRef.textContent = "刷新";
-    btnRef.onclick = async () => {
-      busy(btnRef, true, "刷新中…");
-      $("#ap-list-err").textContent = "";
-      try {
-        const r = await api("airport/refresh", { id: a.id });
-        if (r && r.airport) {
-          const idx = ap.airports.findIndex(x => x.id === a.id);
-          if (idx >= 0) ap.airports[idx] = r.airport;
-        } else {
-          await loadAirports(true);
-          return;
+    if (!isLocalFile) {
+      const btnRef = document.createElement("button");
+      btnRef.className = "btn ghost sm";
+      btnRef.textContent = "刷新";
+      btnRef.onclick = async () => {
+        busy(btnRef, true, "刷新中…");
+        $("#ap-list-err").textContent = "";
+        try {
+          const r = await api("airport/refresh", { id: a.id });
+          if (r && r.airport) {
+            const idx = ap.airports.findIndex(x => x.id === a.id);
+            if (idx >= 0) ap.airports[idx] = r.airport;
+            if (ap.activeId === a.id) {
+              const validNames = new Set((r.airport.nodes || []).map(n => n.name));
+              for (const nm of [...ap.selectedNodes]) {
+                if (!validNames.has(nm)) ap.selectedNodes.delete(nm);
+              }
+            }
+          } else {
+            await loadAirports(true);
+            return;
+          }
+          toast("已刷新机场「" + (a.name || a.id) + "」节点列表");
+          renderAirportList();
+          renderAirportNodesPanel();
+        } catch (err) {
+          $("#ap-list-err").textContent = err.message;
+          alertCat(err);
+        } finally {
+          busy(btnRef, false, "刷新中…");
         }
-        toast("已刷新机场「" + (a.name || a.id) + "」节点列表");
-        renderAirportList();
-        renderAirportNodesPanel();
-      } catch (err) {
-        $("#ap-list-err").textContent = err.message;
-        alertCat(err);
-      } finally {
-        busy(btnRef, false, "刷新中…");
-      }
-    };
+      };
+      acts.append(btnRef);
+    }
 
     const btnDel = document.createElement("button");
     btnDel.className = "btn ghost sm";
@@ -7307,7 +7464,7 @@ function renderAirportList() {
       ap.confirmDeleteId = isConfirm ? null : a.id;
       renderAirportList();
     };
-    acts.append(btnRef, btnDel);
+    acts.append(btnDel);
     top.append(info, acts);
     card.append(top);
 
@@ -7357,10 +7514,16 @@ function getFilteredAirportNodes(airport) {
   const nodes = Array.isArray(airport && airport.nodes) ? airport.nodes : [];
   const q = ap.search.trim().toLowerCase();
   return nodes.filter(n => {
-    const reg = (n.region || "其他").trim() || "其他";
-    if (ap.regionFilter !== "全部" && reg !== ap.regionFilter) return false;
+    const code = airportRegionCode(n.region);
+    const label = airportRegionLabel(code);
+    if (ap.regionFilter !== "ALL" && code !== ap.regionFilter) return false;
     if (ap.udpOnly && !n.udp) return false;
-    if (q && !(String(n.name || "").toLowerCase().includes(q) || String(n.type || "").toLowerCase().includes(q) || reg.toLowerCase().includes(q))) return false;
+    if (q && !(
+      String(n.name || "").toLowerCase().includes(q) ||
+      String(n.type || "").toLowerCase().includes(q) ||
+      code.toLowerCase().includes(q) ||
+      label.toLowerCase().includes(q)
+    )) return false;
     return true;
   });
 }
@@ -7423,10 +7586,13 @@ function updateAirportBuildSummary() {
       box.append(w);
     }
   } else if (ap.buildMode === "region") {
-    const regNodes = nodes.filter(n => ((n.region || "其他").trim() || "其他") === ap.selectedRegion);
+    const regNodes = ap.selectedRegion
+      ? nodes.filter(n => airportRegionCode(n.region) === ap.selectedRegion)
+      : [];
     const udpCnt = regNodes.filter(n => n.udp).length;
+    const regLabel = ap.selectedRegion ? airportRegionLabel(ap.selectedRegion) : "";
     box.append(document.createTextNode(ap.selectedRegion
-      ? ("当前模式：按地区 · 已选「" + ap.selectedRegion + "」（" + regNodes.length + " 个节点，其中 " + udpCnt + " 个支持 UDP）")
+      ? ("当前模式：按地区 · 已选「" + regLabel + "」（" + regNodes.length + " 个节点，其中 " + udpCnt + " 个支持 UDP）")
       : "当前模式：按地区 · 请先选择一个目标地区"));
     if (ap.selectedRegion && udpCnt === 0) {
       const w = document.createElement("span");
@@ -7455,18 +7621,22 @@ function renderAirportNodesPanel() {
 
   const nodes = Array.isArray(airport.nodes) ? airport.nodes : [];
   const groupedAll = groupAirportNodes(nodes);
-  const regionNames = [...groupedAll.keys()];
+  const regionCodes = [...groupedAll.keys()];
+  const selectableRegionCodes = regionCodes.filter(c => c !== "");
 
   if (ap.buildMode === "nodes") {
+    if (ap.regionFilter !== "ALL" && !groupedAll.has(ap.regionFilter)) {
+      ap.regionFilter = "ALL";
+    }
     const chips = $("#ap-region-chips");
     chips.innerHTML = "";
-    ["全部", ...regionNames].forEach(reg => {
-      const cnt = reg === "全部" ? nodes.length : (groupedAll.get(reg) || []).length;
+    ["ALL", ...regionCodes].forEach(code => {
+      const cnt = code === "ALL" ? nodes.length : (groupedAll.get(code) || []).length;
       const c = document.createElement("button");
       c.type = "button";
-      c.className = "chip" + (ap.regionFilter === reg ? " on" : "");
-      c.textContent = reg + " (" + cnt + ")";
-      c.onclick = () => { ap.regionFilter = reg; renderAirportNodesPanel(); };
+      c.className = "chip" + (ap.regionFilter === code ? " on" : "");
+      c.textContent = (code === "ALL" ? "全部" : airportRegionLabel(code)) + " (" + cnt + ")";
+      c.onclick = () => { ap.regionFilter = code; renderAirportNodesPanel(); };
       chips.append(c);
     });
 
@@ -7481,13 +7651,13 @@ function renderAirportNodesPanel() {
       groupsEl.append(p);
     } else {
       const fMap = groupAirportNodes(filtered);
-      for (const [reg, list] of fMap.entries()) {
+      for (const [code, list] of fMap.entries()) {
         const gEl = document.createElement("div");
         gEl.className = "ap-group";
         const gh = document.createElement("div");
         gh.className = "ap-group-head";
         const title = document.createElement("span");
-        title.textContent = reg + "（" + list.length + "）";
+        title.textContent = airportRegionLabel(code) + "（" + list.length + "）";
         const hr = document.createElement("div");
         hr.className = "ap-group-head-r";
         const udpInGroup = list.filter(x => x.udp).length;
@@ -7513,40 +7683,48 @@ function renderAirportNodesPanel() {
       }
     }
   } else if (ap.buildMode === "region") {
-    if (!ap.selectedRegion || !groupedAll.has(ap.selectedRegion)) {
-      ap.selectedRegion = regionNames[0] || "";
+    if (!ap.selectedRegion || !selectableRegionCodes.includes(ap.selectedRegion)) {
+      ap.selectedRegion = selectableRegionCodes[0] || "";
     }
     const cards = $("#ap-region-cards");
     cards.innerHTML = "";
-    regionNames.forEach(reg => {
-      const list = groupedAll.get(reg) || [];
-      const udpCnt = list.filter(x => x.udp).length;
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "ap-region-card" + (ap.selectedRegion === reg ? " on" : "");
-      const title = document.createElement("b");
-      title.textContent = reg;
-      const sm = document.createElement("small");
-      sm.textContent = list.length + " 个节点 · " + udpCnt + " 支持 UDP";
-      b.append(title, sm);
-      b.onclick = () => { ap.selectedRegion = reg; renderAirportNodesPanel(); };
-      cards.append(b);
-    });
-
     const prev = $("#ap-region-preview");
     prev.innerHTML = "";
-    const curNodes = groupedAll.get(ap.selectedRegion) || [];
-    if (curNodes.length) {
-      const gEl = document.createElement("div");
-      gEl.className = "ap-group";
-      const gh = document.createElement("div");
-      gh.className = "ap-group-head";
-      gh.textContent = "地区「" + ap.selectedRegion + "」包含的节点预览";
-      const nl = document.createElement("div");
-      nl.className = "ap-node-list";
-      curNodes.forEach(n => nl.append(createAirportNodeRow(n, false)));
-      gEl.append(gh, nl);
-      prev.append(gEl);
+    if (!selectableRegionCodes.length) {
+      const p = document.createElement("div");
+      p.className = "empty";
+      p.style.marginBottom = "0";
+      p.textContent = "当前机场节点未识别出国家/地区标识，请切换「指定节点」或「自动最快」模式。";
+      prev.append(p);
+    } else {
+      selectableRegionCodes.forEach(code => {
+        const list = groupedAll.get(code) || [];
+        const udpCnt = list.filter(x => x.udp).length;
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "ap-region-card" + (ap.selectedRegion === code ? " on" : "");
+        const title = document.createElement("b");
+        title.textContent = airportRegionLabel(code);
+        const sm = document.createElement("small");
+        sm.textContent = list.length + " 个节点 · " + udpCnt + " 支持 UDP";
+        b.append(title, sm);
+        b.onclick = () => { ap.selectedRegion = code; renderAirportNodesPanel(); };
+        cards.append(b);
+      });
+
+      const curNodes = groupedAll.get(ap.selectedRegion) || [];
+      if (curNodes.length) {
+        const gEl = document.createElement("div");
+        gEl.className = "ap-group";
+        const gh = document.createElement("div");
+        gh.className = "ap-group-head";
+        gh.textContent = "地区「" + airportRegionLabel(ap.selectedRegion) + "」包含的节点预览";
+        const nl = document.createElement("div");
+        nl.className = "ap-node-list";
+        curNodes.forEach(n => nl.append(createAirportNodeRow(n, false)));
+        gEl.append(gh, nl);
+        prev.append(gEl);
+      }
     }
   } else {
     const udpCnt = nodes.filter(n => n.udp).length;
@@ -7562,12 +7740,31 @@ function renderAirportNodesPanel() {
   updateAirportBuildSummary();
 }
 
-function renderBuiltAirportFiles(files) {
+function renderBuiltAirportFiles(files, warnings) {
   const panel = $("#ap-result-panel");
+  const warnBox = $("#ap-result-warnings");
   const ul = $("#ap-result-files");
+  warnBox.innerHTML = "";
   ul.innerHTML = "";
   const list = Array.isArray(files) ? files : [];
-  if (!list.length) { panel.hidden = true; return; }
+  const warns = Array.isArray(warnings) ? warnings.filter(Boolean) : [];
+  if (!list.length && !warns.length) { panel.hidden = true; return; }
+  if (warns.length) {
+    warns.forEach(text => {
+      const isSecret = /订阅链接|请勿分享/.test(String(text));
+      const div = document.createElement("div");
+      div.className = "ap-warning-item" + (isSecret ? " is-secret" : "");
+      div.setAttribute("role", "alert");
+      div.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>';
+      const span = document.createElement("span");
+      span.textContent = String(text);
+      div.append(span);
+      warnBox.append(div);
+    });
+    warnBox.hidden = false;
+  } else {
+    warnBox.hidden = true;
+  }
   list.forEach(item => {
     const li = document.createElement("li");
     li.className = "built-file";
@@ -7667,7 +7864,7 @@ $("#ap-import-btn").addEventListener("click", async () => {
       ap.airports = [r.airport, ...ap.airports.filter(x => x.id !== r.airport.id)];
       ap.activeId = r.airport.id;
       ap.selectedNodes.clear();
-      ap.regionFilter = "全部";
+      ap.regionFilter = "ALL";
       ap.selectedRegion = "";
       renderAirportList();
       toast("已导入机场「" + (r.airport.name || name) + "」，共 " + (r.airport.nodes || []).length + " 个节点");
@@ -7725,7 +7922,8 @@ $("#ap-build-btn").addEventListener("click", async () => {
   try {
     const r = await api("airport/build", body);
     ap.builtFiles = Array.isArray(r.files) ? r.files : [];
-    renderBuiltAirportFiles(ap.builtFiles);
+    ap.builtWarnings = Array.isArray(r.warnings) ? r.warnings : [];
+    renderBuiltAirportFiles(ap.builtFiles, ap.builtWarnings);
     toast("已生成 " + ap.builtFiles.length + " 份经机场配置文件");
     $("#ap-result-panel").scrollIntoView({ behavior: "smooth", block: "nearest" });
   } catch (err) {
@@ -7762,7 +7960,7 @@ const DR_ICONS = {
 const DR_STATUS_LABEL = { ok: "通过", warn: "警告", bad: "失败", info: "提示" };
 const DR_STATUS_TAG = { ok: "good", warn: "warn", bad: "bad", info: "" };
 const DR_RESTART_FIXES = new Set([
-  "reality_compat", "hy2cert", "inbounds", "inbound_enable", "attach",
+  "xui", "hy2cert", "inbounds", "inbound_enable", "attach",
   "client_enable", "routing", "dangling", "restart"
 ]);
 
@@ -7772,14 +7970,12 @@ let drLastJob = null;
 function fixRestartsXray(fOrId) {
   if (!fOrId) return false;
   if (typeof fOrId === "object") {
-    if (fOrId.restartsXray === true || fOrId.restartXray === true) return true;
-    const id = String(fOrId.id || "");
+    if (typeof fOrId.restartsXray === "boolean") return fOrId.restartsXray;
+    if (typeof fOrId.restartXray === "boolean") return fOrId.restartXray;
     const fix = String(fOrId.fix || "");
-    if (/reality_compat/i.test(id) || /reality_compat/i.test(fix)) return true;
     return DR_RESTART_FIXES.has(fix) || DR_RESTART_FIXES.has(fix.split(":")[0]);
   }
   const s = String(fOrId);
-  if (/reality_compat/i.test(s)) return true;
   return DR_RESTART_FIXES.has(s) || DR_RESTART_FIXES.has(s.split(":")[0]);
 }
 
@@ -7791,10 +7987,19 @@ function getRollbackId(f) {
   return "";
 }
 
+function canRollbackNow(f) {
+  const rbId = getRollbackId(f);
+  if (!rbId) return false;
+  if (f.status === "ok" || !f.fix) return true;
+  if (typeof f.advice === "string" && f.advice.includes("已备份")) return true;
+  return false;
+}
+
 async function runDoctorFixes(fixes, label) {
   if (!fixes || !fixes.length) return;
   try {
     st.fixing = true;
+    st.lastFixes = fixes.slice();
     $("#dr-batch-confirm").hidden = true;
     await api("doctor/fix", { fixes });
     startRun(label || "正在修复…", "doctor");
@@ -7882,9 +8087,9 @@ function showReport(j) {
   const oks = [];
   for (const g of groups) {
     const groupAll = rep.filter(f => (f.group || "检查项") === g);
-    const items = isRelayCheck ? groupAll : groupAll.filter(f => f.status !== "ok" || !!getRollbackId(f));
+    const items = isRelayCheck ? groupAll : groupAll.filter(f => f.status !== "ok" || canRollbackNow(f));
     if (!isRelayCheck) {
-      groupAll.filter(f => f.status === "ok" && !getRollbackId(f)).forEach(f => oks.push(f));
+      groupAll.filter(f => f.status === "ok" && !canRollbackNow(f)).forEach(f => oks.push(f));
     }
     if (!items.length) continue;
     const sec = document.createElement("div"); sec.className = "group";
@@ -7897,6 +8102,39 @@ function showReport(j) {
     const sum = document.createElement("summary"); sum.textContent = `通过的 ${oks.length} 项（点击展开）`; det.append(sum);
     oks.forEach(f => det.append(findingEl(f)));
     list.append(det);
+  }
+
+  const reimportBanner = $("#dr-reimport-banner");
+  const linesArr = Array.isArray(j && j.lines) ? j.lines : [];
+  const lastFixes = Array.isArray(st.lastFixes) ? st.lastFixes : [];
+  const fixSucceeded = id => linesArr.some(l => l === "✓ " + id) || (!linesArr.some(l => String(l).startsWith("✗ " + id)) && lastFixes.includes(id));
+  const didRealityCompat = j.kind === "fix" && lastFixes.includes("reality_compat") && fixSucceeded("reality_compat");
+  const didRealityRollback = j.kind === "fix" && lastFixes.includes("reality_compat_rollback") && fixSucceeded("reality_compat_rollback");
+  const didRelayYaml = j.kind === "fix" && lastFixes.some(x => /^relay_tcp_yaml(_rollback)?:/.test(x) && fixSucceeded(x));
+  if (didRealityCompat || didRealityRollback || didRelayYaml) {
+    reimportBanner.innerHTML = "";
+    const left = document.createElement("div");
+    left.className = "dr-reimport-l";
+    left.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+    const txt = document.createElement("div");
+    const b = document.createElement("b");
+    b.textContent = didRealityRollback ? "已回滚 Reality 兼容配置" : didRelayYaml ? "本机中转节点配置已更新" : "Reality 兼容性修复成功";
+    const p = document.createElement("p");
+    p.textContent = "请把新配置文件重新导入 Clash（若已分享链接给他人，请同步更新分享链接）。";
+    txt.append(b, p);
+    left.append(txt);
+    const openBtn = document.createElement("button");
+    openBtn.className = "btn mint sm";
+    openBtn.textContent = "打开输出文件夹";
+    openBtn.onclick = () => api("open").then(() => toast("已打开输出文件夹")).catch(alertCat);
+    reimportBanner.append(left, openBtn);
+    reimportBanner.hidden = false;
+    toast("请把新配置文件重新导入 Clash");
+    st.lastFixes = [];
+  } else {
+    reimportBanner.hidden = true;
+    reimportBanner.innerHTML = "";
+    if (j.kind === "fix") st.lastFixes = [];
   }
 
   renderReportRollbacks(j);
@@ -7915,6 +8153,7 @@ function findingEl(f) {
   const status = f.status || "info";
   const restarts = fixRestartsXray(f);
   const rbId = getRollbackId(f);
+  const showRollback = canRollbackNow(f);
   const d = document.createElement("div"); d.className = "fd " + status;
 
   const dot = document.createElement("div");
@@ -7938,6 +8177,16 @@ function findingEl(f) {
       rTag.className = "tag warn";
       rTag.textContent = "需重启 Xray";
       tRow.append(rTag);
+    } else if (f.fix === "reality_compat") {
+      const kTag = document.createElement("span");
+      kTag.className = "tag accent";
+      kTag.textContent = "仅改本地配置 · 不重启 Xray";
+      tRow.append(kTag);
+    } else if (/^relay_tcp_yaml:/i.test(f.fix)) {
+      const kTag = document.createElement("span");
+      kTag.className = "tag accent";
+      kTag.textContent = "仅改本地节点 · 不重启 Xray";
+      tRow.append(kTag);
     } else if (/^relay_tcp/i.test(f.fix) || /^relay_tcp/i.test(f.id || "")) {
       const kTag = document.createElement("span");
       kTag.className = "tag accent";
@@ -7948,7 +8197,7 @@ function findingEl(f) {
   body.append(tRow);
 
   if (f.detail) { const p = document.createElement("div"); p.className = "dt"; p.textContent = f.detail; body.append(p); }
-  if (f.advice && status !== "ok") { const a = document.createElement("div"); a.className = "adv"; a.textContent = "建议：" + f.advice; body.append(a); }
+  if (f.advice && (status !== "ok" || showRollback)) { const a = document.createElement("div"); a.className = "adv"; a.textContent = "建议：" + f.advice; body.append(a); }
 
   const side = document.createElement("div");
   side.className = "fd-side";
@@ -8013,7 +8262,7 @@ function findingEl(f) {
     const m = document.createElement("span"); m.className = "manual"; m.textContent = "需手动处理"; side.append(m);
   }
 
-  if (rbId) {
+  if (showRollback) {
     const rbBtn = document.createElement("button");
     rbBtn.type = "button";
     rbBtn.className = "btn ghost sm";
@@ -8705,13 +8954,13 @@ if (MOCK_MODE) {
     let seq = 10;
 
     const mockFiles = {
-      "家人-手机_Reality.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇭🇰 中转·香港 Reality\"\n    type: vless\n    server: 203.0.113.20\n    port: 443\n  - name: \"🇺🇸 直连·落地 Reality\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n",
-      "家人-手机_分享链接.txt": "vless://00000000-0000-0000-0000-000000000001@203.0.113.20:443?security=reality#家人-手机",
-      "工作室-备用_Reality.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇭🇰 中转·香港 Reality\"\n    type: vless\n    server: 203.0.113.20\n    port: 443\n",
-      "临时测试_Reality.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇯🇵 日本住宅 Reality\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n",
-      "长期自用-平板_Reality.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇭🇰 中转·香港 Reality\"\n    type: vless\n    server: 203.0.113.20\n    port: 443\n",
-      "美国住宅-洛杉矶_经机场.yaml": "mixed-port: 7890\nproxy-groups:\n  - name: 机场跳板\n    type: select\n    proxies: [\"香港-IEPL-01\", \"日本-东京-01\"]\nproxies:\n  - name: \"🇺🇸 美国住宅-洛杉矶 (经机场)\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n    dialer-proxy: 机场跳板\n",
-      "VPS直连_经机场.yaml": "mixed-port: 7890\nproxy-groups:\n  - name: 机场跳板\n    type: select\n    proxies: [\"香港-IEPL-01\", \"日本-东京-01\"]\nproxies:\n  - name: \"VPS 默认线路 (经机场)\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n    dialer-proxy: 机场跳板\n"
+      "家人-手机_clone-US-LA-00000000000000000001.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇭🇰 中转·香港-Reality-443\"\n    type: vless\n    server: 203.0.113.20\n    port: 443\n    reality-opts:\n      support-x25519mlkem768: true\n  - name: \"🇺🇸 直连·落地-Reality-443\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n    reality-opts:\n      support-x25519mlkem768: true\n",
+      "家人-手机_clone-US-LA-00000000000000000001_分享链接.txt": "vless://00000000-0000-0000-0000-000000000001@203.0.113.20:443?security=reality&support-x25519mlkem768=1#家人-手机",
+      "工作室-备用_clone-VPS-00000000000000000002.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇭🇰 中转·香港-Reality-443\"\n    type: vless\n    server: 203.0.113.20\n    port: 443\n",
+      "临时测试_clone-JP-TYO-00000000000000000003.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇯🇵 日本住宅-Reality-443\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n",
+      "长期自用-平板_clone-VPS-00000000000000000004.yaml": "mixed-port: 7890\nproxies:\n  - name: \"🇭🇰 中转·香港-Reality-443\"\n    type: vless\n    server: 203.0.113.20\n    port: 443\n",
+      "美国住宅-洛杉矶_经机场.yaml": "mixed-port: 7890\nproxy-groups:\n  - name: 机场跳板\n    type: select\n    proxies: [\"香港-IEPL-01\", \"日本-东京-01\"]\nproxies:\n  - name: \"🇺🇸 美国住宅-洛杉矶-Reality-443 · 经机场\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n    dialer-proxy: 机场跳板\n",
+      "VPS直连_经机场.yaml": "mixed-port: 7890\nproxy-groups:\n  - name: 机场跳板\n    type: select\n    proxies: [\"香港-IEPL-01\", \"日本-东京-01\"]\nproxies:\n  - name: \"VPS 默认线路-Reality-443 · 经机场\"\n    type: vless\n    server: 203.0.113.10\n    port: 443\n    dialer-proxy: 机场跳板\n"
     };
 
     const mockExits = [
@@ -8720,54 +8969,59 @@ if (MOCK_MODE) {
       { email: "JP-TYO", label: "日本住宅-东京", where: "203.0.113.42:1080", enable: true, online: false, lines: true, used: 9.6 * GB, limit: 100 * GB, expires: "2027-02-15", country: "JP" }
     ];
 
+    const mkFile = name => ({ name, path: "输出/203.0.113.10/" + name });
+
     let mockClones = qs.get("empty") === "1" ? [] : [
       {
-        id: "cl-1",
+        id: "00000000000000000001",
         name: "家人-手机",
         baseLine: "US-LA",
-        email: "US-LA_c01",
+        email: "clone-US-LA-00000000000000000001",
         totalGB: 100 * GB,
         expiryTime: now + 22 * DAY,
         up: 4.2 * GB,
         down: 20.3 * GB,
         enable: true,
-        files: ["家人-手机_Reality.yaml", "家人-手机_分享链接.txt"]
+        files: [
+          mkFile("家人-手机_clone-US-LA-00000000000000000001.yaml"),
+          mkFile("家人-手机_clone-US-LA-00000000000000000001_分享链接.txt")
+        ]
       },
       {
-        id: "cl-2",
+        id: "00000000000000000002",
         name: "工作室-备用",
         baseLine: "VPS",
-        email: "VPS_c02",
+        email: "clone-VPS-00000000000000000002",
         totalGB: 100 * GB,
         expiryTime: now + 3 * DAY,
         up: 14.7 * GB,
         down: 73.5 * GB,
         enable: true,
-        files: ["工作室-备用_Reality.yaml"]
+        files: [mkFile("工作室-备用_clone-VPS-00000000000000000002.yaml")]
       },
       {
-        id: "cl-3",
+        id: "00000000000000000003",
         name: "临时测试",
         baseLine: "JP-TYO",
-        email: "JP-TYO_c03",
+        email: "clone-JP-TYO-00000000000000000003",
         totalGB: 50 * GB,
         expiryTime: now - 2 * DAY,
         up: 2.1 * GB,
         down: 9.9 * GB,
         enable: false,
-        files: ["临时测试_Reality.yaml"]
+        files: [mkFile("临时测试_clone-JP-TYO-00000000000000000003.yaml")]
       },
       {
-        id: "cl-4",
+        id: "00000000000000000004",
         name: "长期自用-平板",
         baseLine: "VPS",
-        email: "VPS_c04",
+        email: "clone-VPS-00000000000000000004",
         totalGB: 0,
         expiryTime: 0,
         up: 6.4 * GB,
         down: 30.4 * GB,
         enable: true,
-        files: ["长期自用-平板_Reality.yaml"]
+        files: [mkFile("长期自用-平板_clone-VPS-00000000000000000004.yaml")]
       }
     ];
 
@@ -8775,84 +9029,104 @@ if (MOCK_MODE) {
       {
         id: "ap-1",
         name: "云端专线-示例",
-        source: "https://sub.example.invalid/link/****7a9c",
+        source: "https://***/***",
         nodes: [
-          { name: "香港-IEPL-01", type: "ss", region: "香港", udp: true },
-          { name: "香港-BGP-02", type: "trojan", region: "香港", udp: true },
-          { name: "香港-中继-仅TCP-03", type: "vmess", region: "香港", udp: false },
-          { name: "日本-东京-01", type: "ss", region: "日本", udp: true },
-          { name: "日本-大阪-仅TCP-02", type: "vmess", region: "日本", udp: false },
-          { name: "新加坡-直连-01", type: "trojan", region: "新加坡", udp: true },
-          { name: "美国-圣何塞-01", type: "vless", region: "美国", udp: true },
-          { name: "台湾-彰化-仅TCP-01", type: "vmess", region: "台湾", udp: false }
+          { name: "香港-IEPL-01", type: "ss", region: "HK", udp: true },
+          { name: "香港-BGP-02", type: "trojan", region: "HK", udp: true },
+          { name: "香港-中继-仅TCP-03", type: "vmess", region: "HK", udp: false },
+          { name: "日本-东京-01", type: "ss", region: "JP", udp: true },
+          { name: "日本-大阪-仅TCP-02", type: "vmess", region: "JP", udp: false },
+          { name: "新加坡-直连-01", type: "trojan", region: "SG", udp: true },
+          { name: "美国-圣何塞-01", type: "vless", region: "US", udp: true },
+          { name: "台湾-彰化-仅TCP-01", type: "vmess", region: "TW", udp: false }
         ]
       },
       {
         id: "ap-2",
         name: "本地导入示例",
-        source: "本地文件 · demo-nodes.yaml",
+        source: "本地文件",
         nodes: [
-          { name: "新加坡-轻量-01", type: "ss", region: "新加坡", udp: true },
-          { name: "日本-东京-备用", type: "vmess", region: "日本", udp: false }
+          { name: "新加坡-轻量-01", type: "ss", region: "SG", udp: true },
+          { name: "日本-东京-备用", type: "vmess", region: "JP", udp: false }
         ]
       }
     ];
 
     let mockRelayReport = [
       {
-        id: "relay_tcp_port",
-        group: "中转线路 · 香港 (203.0.113.20)",
-        title: "中转入口 TCP 443 端口检查",
+        id: "relay_tcp_port:r1",
+        group: "中转线路",
+        title: "香港 · TCP 入口端口",
         status: "ok",
-        detail: "中转机 203.0.113.20 的 TCP 443 端口未被其他进程占用，可正常转发 Reality 流量。",
+        detail: "端口 443 没有本机监听冲突",
         advice: "",
         fix: ""
       },
       {
-        id: "relay_tcp_fw",
-        group: "中转线路 · 香港 (203.0.113.20)",
-        title: "中转本机防火墙 TCP 443 放行",
-        status: "ok",
-        detail: "nftables / ufw 已放行 TCP 443 入站与转发（上次自动修复已保留回滚快照）。",
-        advice: "",
-        fix: "",
-        rollback: "rollback:relay_tcp_fw:r1"
-      },
-      {
-        id: "relay_tcp_dnat",
-        group: "中转线路 · 香港 (203.0.113.20)",
-        title: "中转 TCP DNAT 转发规则缺失",
-        status: "bad",
-        detail: "未在 table ip ydm_relay 中检测到 TCP 443 → 203.0.113.10:443 的 DNAT 规则，Reality 线路将无法通过中转连通。",
-        advice: "点击右侧「修复」仅重写 TCP 转发规则，不会影响正在运行的 Hysteria2（UDP）连接。",
-        fix: "relay_tcp_dnat:r1"
-      },
-      {
-        id: "relay_tcp_mss",
-        group: "中转线路 · 香港 (203.0.113.20)",
-        title: "TCP MSS Clamping 未配置",
+        id: "relay_tcp_firewall:r1",
+        group: "中转线路",
+        title: "香港 · TCP 转发防火墙",
         status: "warn",
-        detail: "未检测到 tcp option maxseg size set rt mtu 规则，跨网中转时大包握手可能偶发卡顿或断流。",
-        advice: "建议修复以自动添加 TCP MSS 钳制规则（支持回滚，不中断 UDP）。",
-        fix: "relay_tcp_mss:r1",
-        rollback: "rollback:relay_tcp_mss:r1"
+        detail: "UFW 未找到匹配的转发放行规则，可能存在其他策略。",
+        advice: "在中转机按所用防火墙检查 ufw show added 或 iptables -S FORWARD。按需放行 DNAT 到 203.0.113.10 的 TCP 443。",
+        fix: ""
+      },
+      {
+        id: "relay_tcp_landing:r1",
+        group: "中转线路",
+        title: "香港 · 中转到落地 TCP 443",
+        status: "ok",
+        detail: "连接成功",
+        advice: "",
+        fix: ""
+      },
+      {
+        id: "relay_tcp_dnat:r1",
+        group: "中转线路",
+        title: "香港 · TCP 端口映射",
+        status: "bad",
+        detail: "TCP DNAT 目标或端口不符，或缺少对应的 masquerade / forward 规则。",
+        advice: "只备份并重写 ydm_relay 中本入口 TCP 规则，不重启服务，不修改 UDP。",
+        fix: "relay_tcp_rules:r1",
+        rollback: "relay_tcp_rollback:r1"
+      },
+      {
+        id: "relay_tcp_mss:r1",
+        group: "中转线路",
+        title: "香港 · TCP MSS 钳制",
+        status: "warn",
+        detail: "缺少双向 TCP MSS 钳制；路径 MTU 较小时可能卡顿，不是 Reality 认证错误的原因。",
+        advice: "只备份并重写 ydm_relay 中本入口 TCP 规则，不重启服务，不修改 UDP。",
+        fix: "relay_tcp_rules:r1",
+        rollback: "relay_tcp_rollback:r1"
+      },
+      {
+        id: "relay_tcp_yaml:r1",
+        group: "中转线路",
+        title: "香港 · Reality 参数",
+        status: "warn",
+        detail: "本机中转节点与面板生成的 Reality 参数不一致。",
+        advice: "备份并更新对应的本机节点，请重新导入 Clash；不重启 Xray。",
+        fix: "relay_tcp_yaml:r1",
+        rollback: "relay_tcp_yaml_rollback:r1"
       },
       {
         id: "reality_compat",
-        group: "落地机 Reality 兼容性 · 203.0.113.10",
-        title: "落地机 Reality 参数与客户端配置不一致",
-        status: "bad",
-        detail: "检测到 3x-ui Reality 入站的 shortIds / dest 与本地导出的中转配置不匹配，导致 VLESS Reality TLS 握手失败。",
-        advice: "修复将同步落地机 Reality 入站参数并重启 Xray，随后重新生成配置文件。",
+        group: "配置文件",
+        title: "Clash / mihomo 的 Reality 兼容性",
+        status: "warn",
+        detail: "2 个配置或分享链接缺少混合密钥交换参数，Clash/mihomo 客户端可能连不上新版 Reality，Hy2 不受影响。",
+        advice: "先备份，再更新本机配置及分享链接；不重启 Xray。修复后请将新配置重新导入 Clash，并更新已分享的链接。",
         fix: "reality_compat",
-        restartsXray: true
+        rollback: "reality_compat_rollback",
+        restartsXray: false
       },
       {
-        id: "relay_udp_ok",
-        group: "中转线路 · 香港 (203.0.113.20)",
-        title: "Hysteria2 UDP 8443 / 443 转发正常",
+        id: "relay_rules:r1",
+        group: "中转线路",
+        title: "香港 · UDP 和开机加载",
         status: "ok",
-        detail: "UDP 转发规则与内核 ip_forward=1 均处于正常状态。",
+        detail: "两条 UDP 入口规则和开机加载均已配置",
         advice: "",
         fix: ""
       }
@@ -8878,30 +9152,36 @@ if (MOCK_MODE) {
       // 克隆接口
       if (path === "clone/list") return { ok: true, clones: mockClones };
       if (path === "clone/add") {
-        const id = "cl-" + (++seq);
-        const fname = (body.name || id) + "_Reality.yaml";
-        mockFiles[fname] = "mixed-port: 7890\n# 克隆配置 " + body.name + "\nproxies:\n  - name: \"🇭🇰 中转·香港 Reality\"\n    server: 203.0.113.20\n    port: 443\n";
+        const id = String(++seq).padStart(20, "0");
+        const email = "clone-" + (body.baseLine || "VPS") + "-" + id;
+        const fname = (body.name || id) + "_" + email + ".yaml";
+        const sname = (body.name || id) + "_" + email + "_分享链接.txt";
+        mockFiles[fname] = "mixed-port: 7890\n# 克隆配置 " + body.name + "\nproxies:\n  - name: \"🇭🇰 中转·香港-Reality-443\"\n    server: 203.0.113.20\n    port: 443\n";
+        mockFiles[sname] = "vless://00000000-0000-0000-0000-0000000000" + seq + "@203.0.113.20:443?security=reality&support-x25519mlkem768=1#" + encodeURIComponent(body.name || id);
         const item = {
           id,
           name: body.name,
           baseLine: body.baseLine,
-          email: (body.baseLine || "VPS") + "_c" + seq,
+          email,
           totalGB: (Number(body.totalGB) || 0) * GB,
-          expiryTime: Number(body.days) > 0 ? (now + Number(body.days) * DAY) : 0,
+          expiryTime: Number(body.days) > 0 ? (Date.now() + Number(body.days) * DAY) : 0,
           up: 0,
           down: 0,
           enable: true,
-          files: [fname]
+          files: [mkFile(fname), mkFile(sname)]
         };
         mockClones = [item, ...mockClones];
-        return { ok: true, clone: item };
+        return { ok: true, clone: item, id: item.id, files: item.files };
       }
       if (path === "clone/update") {
-        mockClones = mockClones.map(c => c.id === body.id ? Object.assign({}, c, {
-          totalGB: (Number(body.totalGB) || 0) * GB,
-          expiryTime: Number(body.days) > 0 ? (now + Number(body.days) * DAY) : 0,
-          enable: typeof body.enable === "boolean" ? body.enable : c.enable
-        }) : c);
+        mockClones = mockClones.map(c => {
+          if (c.id !== body.id) return c;
+          const next = Object.assign({}, c);
+          if (body.totalGB !== undefined) next.totalGB = (Number(body.totalGB) || 0) * GB;
+          if (body.days !== undefined) next.expiryTime = Number(body.days) > 0 ? (Date.now() + Number(body.days) * DAY) : 0;
+          if (typeof body.enable === "boolean") next.enable = body.enable;
+          return next;
+        });
         return { ok: true };
       }
       if (path === "clone/reset") {
@@ -8921,11 +9201,11 @@ if (MOCK_MODE) {
         const item = {
           id,
           name: body.name || "新导入机场",
-          source: isUrl ? "https://sub.example.invalid/s/****" + seq + "f2" : "本地文件导入",
+          source: isUrl ? "https://***/***" : "本地文件",
           nodes: [
-            { name: "香港-新增-01", type: "ss", region: "香港", udp: true },
-            { name: "日本-新增-仅TCP", type: "vmess", region: "日本", udp: false },
-            { name: "新加坡-新增-02", type: "trojan", region: "新加坡", udp: true }
+            { name: "香港-新增-01", type: "ss", region: "HK", udp: true },
+            { name: "日本-新增-仅TCP", type: "vmess", region: "JP", udp: false },
+            { name: "新加坡-新增-02", type: "trojan", region: "SG", udp: true }
           ]
         };
         mockAirports = [item, ...mockAirports];
@@ -8940,7 +9220,17 @@ if (MOCK_MODE) {
         return { ok: true };
       }
       if (path === "airport/build") {
-        return { ok: true, files: ["美国住宅-洛杉矶_经机场.yaml", "VPS直连_经机场.yaml"] };
+        const found = mockAirports.find(a => a.id === body.airportId);
+        const warnings = [];
+        if (found && found.source !== "本地文件") {
+          warnings.push("生成的配置文件里含有机场订阅链接，请勿分享给他人");
+        }
+        warnings.push("Hy2 走 UDP，需要机场节点支持 UDP，否则建议用 Reality（TCP）线路");
+        return {
+          ok: true,
+          files: [mkFile("美国住宅-洛杉矶_经机场.yaml"), mkFile("VPS直连_经机场.yaml")],
+          warnings
+        };
       }
 
       // 中转与体检接口
@@ -8949,9 +9239,9 @@ if (MOCK_MODE) {
           ok: true,
           landing: { ip: "203.0.113.10", ready: true },
           relays: [{
-            id: "r1", name: "香港", relayIP: "203.0.113.20", relaySSHPort: 22, relayUser: "root",
+            id: "r1", name: "香港", relayIP: "203.0.113.20", relaySSHPort: "22", relayUser: "root",
             country: "HK", flag: "🇭🇰", ports: { tcp443: 443, udp8443: 8443, udp443: 443 },
-            landingIP: "203.0.113.10", created: "2026-12-10 18:30", saved: true
+            landingIP: "203.0.113.10", created: Math.floor(now / 1000), saved: true
           }]
         };
       }
@@ -8962,22 +9252,27 @@ if (MOCK_MODE) {
       if (path === "doctor/fix") {
         const fixes = Array.isArray(body.fixes) ? body.fixes : [];
         mockRelayReport = mockRelayReport.map(f => {
-          if (fixes.includes(f.fix)) {
+          if (f.fix && fixes.includes(f.fix)) {
+            const isCompat = f.id === "reality_compat";
             return Object.assign({}, f, {
               status: "ok",
-              detail: "已完成自动修复：" + f.title + "（已保存回滚快照）。",
-              rollback: f.rollback || ("rollback:" + f.fix)
+              detail: isCompat ? "未发现缺少混合密钥交换参数的旧配置。" : ("已完成自动修复：" + f.title),
+              advice: isCompat ? "已备份旧配置，可回滚。请把更新后的配置重新导入 Clash。" : "已保存修复前备份，可随时回滚。",
+              fix: "",
+              _origFix: f.fix,
+              _origStatus: f.status
             });
           }
-          if (fixes.includes(f.rollback)) {
+          if (f.rollback && fixes.includes(f.rollback)) {
             return Object.assign({}, f, {
-              status: "warn",
-              detail: "已回滚至修复前状态，如需重新应用请点击右侧修复。"
+              status: f._origStatus || "warn",
+              detail: "已回滚至修复前状态，如需重新应用请点击右侧修复。",
+              fix: f._origFix || f.fix || (f.id === "reality_compat" ? "reality_compat" : "")
             });
           }
           return f;
         });
-        mockJob = { kind: "relay_check", done: true, step: 2, steps: ["执行修复/回滚", "自动复检"], lines: ["已处理: " + fixes.join(", "), "复检完成"], report: mockRelayReport };
+        mockJob = { kind: "fix", done: true, step: 2, steps: ["执行修复/回滚", "自动复检"], lines: fixes.map(fx => "✓ " + fx).concat(["—— 重新检测 ——", "复检完成"]), report: mockRelayReport };
         return { ok: true };
       }
       if (path === "job") return { ok: true, job: mockJob };
