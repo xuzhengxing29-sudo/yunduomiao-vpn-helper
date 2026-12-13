@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -97,6 +98,20 @@ func (mock *fakeRelaySSH) RunStdin(_ string, script string) (string, error) {
 }
 
 type relayPanel struct{}
+
+func TestRealityKeyShareInConfigAndLink(t *testing.T) {
+	inbounds := []Inbound{{Enable: true, Protocol: "vless", Port: 443, Stream: json.RawMessage(`{"security":"reality"}`)}}
+	for _, ports := range []*RelayPorts{nil, {TCP443: 1443}} {
+		lines := buildEndpointLines(PClient{}, inbounds, testRelayHost, "test", ports)
+		if len(lines) != 1 || !strings.Contains(lines[0].Clash, "\n      support-x25519mlkem768: true") {
+			t.Fatal("missing Reality key share in YAML")
+		}
+		link, err := url.Parse(lines[0].URI)
+		if err != nil || link.Query().Get("support-x25519mlkem768") != "1" {
+			t.Fatal("missing Reality key share in URI")
+		}
+	}
+}
 
 func (relayPanel) RunStdin(_ string, script string) (string, error) {
 	var result string
