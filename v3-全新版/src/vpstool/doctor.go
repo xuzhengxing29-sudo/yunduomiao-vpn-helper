@@ -965,8 +965,12 @@ func relayFinding(entry Relay, key, title, status, detail string) Finding {
 }
 
 func relayRulesPresent(entry Relay, output string) bool {
+	return relayPortsPresent(entry, output, entry.Ports.entries())
+}
+
+func relayPortsPresent(entry Relay, output string, ports []RelayPort) bool {
 	lines := strings.Split(output, "\n")
-	for _, port := range entry.Ports.entries() {
+	for _, port := range ports {
 		target := port.destination(entry.Ports)
 		dnat := fmt.Sprintf("%s dport %d dnat to %s:%d", port.Proto, port.Port, entry.LandingIP, target)
 		match := fmt.Sprintf("ip daddr %s %s dport %d ", entry.LandingIP, port.Proto, target)
@@ -976,7 +980,7 @@ func relayRulesPresent(entry Relay, output string) bool {
 			if strings.HasSuffix(line, dnat) {
 				translated = true
 			}
-			if strings.Contains(line, match) && strings.Contains(line, "ct status dnat") {
+			if strings.Contains(line, match) && strings.Contains(line, "ct status dnat") && strings.Contains(line, fmt.Sprintf("ct original proto-dst %d ", port.Port)) {
 				masked = masked || strings.HasSuffix(line, " masquerade")
 				allowed = allowed || strings.HasSuffix(line, " accept")
 			}
@@ -990,6 +994,10 @@ func relayRulesPresent(entry Relay, output string) bool {
 
 // relayIPTPresent 检查 FORWARD 默认拒绝（如 Docker）时，这条线路的 iptables 放行规则是否齐全。
 func relayIPTPresent(entry Relay, output string) bool {
+	return relayIPTPortsPresent(entry, output, entry.Ports.entries())
+}
+
+func relayIPTPortsPresent(entry Relay, output string, ports []RelayPort) bool {
 	has := func(tokens ...string) bool {
 		for _, line := range strings.Split(output, "\n") {
 			line = strings.TrimSpace(line) + " "
@@ -1003,7 +1011,7 @@ func relayIPTPresent(entry Relay, output string) bool {
 		}
 		return false
 	}
-	for _, port := range entry.Ports.entries() {
+	for _, port := range ports {
 		target := port.destination(entry.Ports)
 		landing := entry.LandingIP + "/32"
 		if !has("-d "+landing, "-p "+port.Proto, fmt.Sprintf("--dport %d", target), fmt.Sprintf("--ctorigdstport %d", port.Port)) ||
@@ -1014,7 +1022,82 @@ func relayIPTPresent(entry Relay, output string) bool {
 	return true
 }
 
+func relayTCPProbe(entry Relay) string {
+	return fmt.Sprintf(`export LC_ALL=C
+port=%d
+dest=%s
+if listeners=$(ss -H -lnt "sport = :$port" 2>/dev/null); then
+  if test -n "$listeners"; then echo BUSY=yes; else echo BUSY=no; fi
+fi
+if test -f %s/live; then echo TCPBACKUP=yes; fi
+if ufw status 2>/dev/null | grep -q '^Status: active'; then
+  if ! ufw show added | grep -F 'ufw route allow ' | grep -F "to $dest port 443" | grep -q 'proto tcp'; then echo UFW=missing; fi
+fi
+if systemctl is-active --quiet firewalld; then
+  rule="rule family=ipv4 priority=-15041 forward-port port=$port protocol=tcp to-port=443 to-addr=$dest"
+  if ! firewall-cmd --query-rich-rule="$rule" >/dev/null 2>&1; then echo FIREWALLD=missing; fi
+fi
+nft -nn list table inet vpsfw 2>/dev/null | awk -v dest="$dest" '
+  $1=="chain" {forward=0; blocked=0; allow=0}
+  /hook forward / {forward=1}
+  forward && /policy drop|[[:space:]](drop|reject)$/ {blocked=1}
+  forward && /tcp dport 443 .*accept/ && index($0,"ip daddr " dest " ") {allow=1}
+  forward && $1=="}" && blocked && !allow {print "VPSFW=blocked"}
+' || true
+`, entry.Ports.TCP443, entry.LandingIP, relayTCPBackup(entry))
+}
+
+func relayTCPFindings(entry Relay, env map[string]string, out string) []Finding {
+	busy := relayFinding(entry, "tcp_port", "TCP 入口端口", "ok", fmt.Sprintf("端口 %d 没有本机监听冲突", entry.Ports.TCP443))
+	if env["BUSY"] == "yes" {
+		busy.Status, busy.Detail, busy.Advice = "warn", "中转机有进程监听该 TCP 入口，DNAT 可能截走其流量。", fmt.Sprintf("在中转机执行 ss -lntp 'sport = :%d' 确认进程；在中转设置中改用空闲的 TCP 入口并在云安全组放行新端口。不要停止未知服务。", entry.Ports.TCP443)
+	} else if env["BUSY"] != "no" {
+		busy.Status, busy.Detail, busy.Advice = "info", "无法读取 ss 监听状态", fmt.Sprintf("在中转机执行 ss -lntp 'sport = :%d' 检查监听；确认 iproute2 可用后重新体检。", entry.Ports.TCP443)
+	}
+	firewall := relayFinding(entry, "tcp_firewall", "TCP 转发防火墙", "ok", "未发现已知的 FORWARD 放行缺口；DNAT 后不走 INPUT。")
+	var missing []string
+	if env["IPT"] == "need" && !relayIPTPortsPresent(entry, out, entry.Ports.entries()[:1]) {
+		missing = append(missing, "iptables / Docker")
+	}
+	for _, name := range []string{"UFW", "FIREWALLD", "VPSFW"} {
+		if env[name] != "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		firewall.Status, firewall.Detail, firewall.Advice = "warn", strings.Join(missing, "、")+" 未找到匹配的转发放行规则，可能存在其他策略。", fmt.Sprintf("在中转机按所用防火墙检查 ufw show added、firewall-cmd --list-all、nft list table inet vpsfw 或 iptables -S FORWARD。按需在对应 FORWARD 策略放行 DNAT 到 %s 的 TCP 443 和已建立连接回程；只改 INPUT 无效。", entry.LandingIP)
+	}
+	rules := relayFinding(entry, "tcp_dnat", "TCP 端口映射", "ok", fmt.Sprintf("TCP %d → 落地 TCP 443，转发及地址转换规则齐全", entry.Ports.TCP443))
+	if !relayPortsPresent(entry, out, entry.Ports.entries()[:1]) {
+		rules.Status, rules.Detail = "bad", "TCP DNAT 目标或端口不符，或缺少对应的 masquerade / forward 规则。"
+	}
+	mss := relayFinding(entry, "tcp_mss", "TCP MSS 钳制", "ok", "已按路径 MTU 限制双向握手 MSS。")
+	outbound, inbound := false, false
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, fmt.Sprintf("ct original proto-dst %d ", entry.Ports.TCP443)) && strings.Contains(line, "tcp option maxseg size set rt mtu") {
+			outbound = outbound || strings.Contains(line, "ip daddr "+entry.LandingIP+" tcp dport 443 ")
+			inbound = inbound || strings.Contains(line, "ip saddr "+entry.LandingIP+" tcp sport 443 ")
+		}
+	}
+	if !outbound || !inbound {
+		mss.Status, mss.Detail = "warn", "缺少双向 TCP MSS 钳制；路径 MTU 较小时可能卡顿，不是 Reality 认证错误的原因。"
+	}
+	for _, finding := range []*Finding{&rules, &mss} {
+		if finding.Status != "ok" && env["BOOT"] == "yes" && env["BUSY"] == "no" {
+			finding.Fix = "relay_tcp_rules:" + entry.ID
+			finding.Advice = "只备份并重写 ydm_relay 中本入口 TCP 规则，不重启服务，不修改 UDP。"
+		}
+		if finding.Fix != "" || env["TCPBACKUP"] == "yes" {
+			finding.Rollback = "relay_tcp_rollback:" + entry.ID
+		}
+	}
+	return []Finding{busy, firewall, rules, mss}
+}
+
 func checkRelay(entry Relay, conn panelRunner) []Finding {
+	if entry.validate() != nil {
+		return []Finding{relayFinding(entry, "tcp_port", "TCP 入口端口", "bad", "中转记录无效")}
+	}
 	script := fmt.Sprintf(`nft -nn list table ip ydm_relay 2>/dev/null || true
 echo "FORWARD=$(sysctl -n net.ipv4.ip_forward)"
 if systemctl is-enabled --quiet ydm-relay.service && test -s /etc/ydm-relay.nft; then echo BOOT=yes; fi
@@ -1026,42 +1109,123 @@ if timeout 5 bash -c 'exec 3<>/dev/tcp/%[1]s/443' 2>/dev/null; then echo TCP=yes
 for port in 443 8443; do
   if timeout 2 bash -c 'printf "\0" > /dev/udp/%[1]s/'"$port" 2>/dev/null; then echo "UDP$port=sent"; fi
 done
-true`, entry.LandingIP, relayIPTTag)
+true`, entry.LandingIP, relayIPTTag) + "\n" + relayTCPProbe(entry)
 	out, err := conn.RunStdin("", script)
 	var findings []Finding
 	if err != nil {
 		findings = append(findings, relayFinding(entry, "ssh", "远程检查", "warn", "无法读取中转机状态，请检查 SSH 连接和权限"))
 	} else {
 		env := parseEnvFile(out)
-		rulesOK := env["BOOT"] == "yes" && relayRulesPresent(entry, out)
-		rules := relayFinding(entry, "rules", "转发规则", "ok", "三条入口规则和开机加载均已配置")
+		rulesOK := env["BOOT"] == "yes" && relayPortsPresent(entry, out, entry.Ports.entries()[1:])
+		rules := relayFinding(entry, "rules", "UDP 和开机加载", "ok", "两条 UDP 入口规则和开机加载均已配置")
 		if !rulesOK {
 			rules.Status, rules.Detail, rules.Fix = "bad", "转发规则或开机加载缺失", "relay_rules:"+entry.ID
-		} else if env["IPT"] == "need" && !relayIPTPresent(entry, out) {
+		} else if env["IPT"] == "need" && !relayIPTPortsPresent(entry, out, entry.Ports.entries()[1:]) {
 			rules.Status, rules.Detail, rules.Fix = "bad", "中转机 iptables 的 FORWARD 默认拒绝转发（常见于装了 Docker），中转放行规则缺失", "relay_rules:"+entry.ID
 		}
 		forward := relayFinding(entry, "forward", "IPv4 转发", "ok", "已开启")
 		if env["FORWARD"] != "1" {
 			forward.Status, forward.Detail, forward.Fix = "bad", "未开启 IPv4 转发", "relay_rules:"+entry.ID
 		}
-		tcp := relayFinding(entry, "tcp", "中转到落地 TCP 443", "ok", "连接成功")
+		tcp := relayFinding(entry, "tcp_landing", "中转到落地 TCP 443", "ok", "连接成功")
 		if env["TCP"] != "yes" {
 			tcp.Status, tcp.Detail = "bad", "连接失败，请检查落地机监听端口和安全组"
+			tcp.Advice = fmt.Sprintf("在落地机执行 ss -lntp 'sport = :443' 检查监听，在落地机防火墙和云控制台安全组入站规则中允许中转机源地址访问 TCP 443；在中转机用 nc -vz -w 5 %s 443 复测。", entry.LandingIP)
 		}
 		udp := relayFinding(entry, "udp", "中转到落地 UDP 443 / 8443", "info", "探测包已发送，无法据此确认 UDP 可达，请用客户端实测")
 		if env["UDP443"] != "sent" || env["UDP8443"] != "sent" {
 			udp.Detail = "未完成 UDP 探测，请用客户端实测"
 		}
 		findings = append(findings, rules, forward, tcp, udp)
+		findings = append(findings, relayTCPFindings(entry, env, out)...)
 	}
-	local := relayFinding(entry, "local", fmt.Sprintf("本机到中转 TCP %d", entry.Ports.TCP443), "ok", "连接成功")
+	local := relayFinding(entry, "tcp_local", fmt.Sprintf("本机到中转 TCP %d", entry.Ports.TCP443), "ok", "连接成功")
 	if !relayLocalTCP(entry.RelayIP, entry.Ports.TCP443) {
 		local.Status, local.Detail = "warn", "连接失败，请检查中转机安全组是否已放行入口端口"
 	}
 	return append(findings, local)
 }
 
-func diagnoseRelays(landing, id string, log func(string)) ([]Finding, error) {
+func relayYAMLEdits(entry Relay, local *doctor) ([]configEdit, error) {
+	if local == nil || len(local.clients) == 0 || len(local.inbounds) == 0 {
+		return nil, errors.New("未读取到落地机入站或客户端")
+	}
+	expected := map[string]string{}
+	const node = "\n  - name: "
+	for _, config := range renderConfigs(local.clients, local.inbounds, entry.LandingIP, local.outDir) {
+		proxies, _, _ := strings.Cut(config.clashYAML, "\n\nproxy-groups:")
+		for _, block := range strings.Split(proxies, node)[1:] {
+			if !strings.Contains(block, "\n    type: vless\n    server: "+entry.RelayIP+"\n") {
+				continue
+			}
+			name, _, _ := strings.Cut(block, "\n")
+			if _, duplicate := expected[name]; duplicate {
+				expected[name] = ""
+			} else {
+				expected[name] = block
+			}
+		}
+	}
+	if len(expected) == 0 {
+		return nil, errors.New("未找到启用的 Reality 对应线路")
+	}
+	matched := false
+	changes, err := localConfigEdits(local.outDir, func(name, text string) string {
+		if !strings.HasSuffix(name, ".yaml") {
+			return text
+		}
+		newline := "\n"
+		if strings.Contains(text, "\r\n") {
+			newline = "\r\n"
+		}
+		head, tail, ok := strings.Cut(strings.ReplaceAll(text, "\r\n", "\n"), "\n\nproxy-groups:")
+		if !ok {
+			return text
+		}
+		blocks := strings.Split(head, node)
+		changed := false
+		for index, block := range blocks[1:] {
+			label, _, _ := strings.Cut(block, "\n")
+			want := expected[label]
+			if want == "" || !strings.Contains(block, "\n    type: vless\n") {
+				continue
+			}
+			matched = true
+			if compatibleReality(name, block) != want {
+				blocks[index+1] = want
+				changed = true
+			}
+		}
+		if !changed {
+			return text
+		}
+		return strings.ReplaceAll(strings.Join(blocks, node)+"\n\nproxy-groups:"+tail, "\n", newline)
+	})
+	if err == nil && !matched {
+		return nil, errors.New("没有可与落地机核对的已导出中转节点，请先导出配置")
+	}
+	return changes, err
+}
+
+func relayYAMLFinding(entry Relay, local *doctor) Finding {
+	finding := relayFinding(entry, "tcp_yaml", "Reality 参数", "ok", "已匹配的中转 Reality 节点与落地机一致。")
+	changes, err := relayYAMLEdits(entry, local)
+	if err != nil {
+		finding.Status, finding.Detail = "info", err.Error()
+	} else if len(changes) > 0 {
+		finding.Status, finding.Detail = "warn", "本机中转节点与面板生成的 Reality 参数不一致。"
+		finding.Fix = "relay_tcp_yaml:" + entry.ID
+		finding.Advice = "备份并更新对应的本机节点，请重新导入 Clash；不重启 Xray。"
+	}
+	if local != nil {
+		if _, err := os.Lstat(configBackup(local.outDir, "relay_tcp_yaml:"+entry.ID)); err == nil || finding.Fix != "" {
+			finding.Rollback = "relay_tcp_yaml_rollback:" + entry.ID
+		}
+	}
+	return finding
+}
+
+func diagnoseRelays(landing, id string, log func(string), local *doctor) ([]Finding, error) {
 	records, err := loadRelays()
 	if err != nil {
 		return nil, err
@@ -1088,8 +1252,54 @@ func diagnoseRelays(landing, id string, log func(string)) ([]Finding, error) {
 			defer conn.Close()
 			findings = append(findings, checkRelay(entry, conn)...)
 		}()
+		findings = append(findings, relayYAMLFinding(entry, local))
 	}
 	return findings, nil
+}
+
+func fixRelayTCP(remote *Remote, landing, dir, kind, id string) error {
+	records, err := loadRelays()
+	if err != nil {
+		return err
+	}
+	selected := landingRelays(records, landing, id)
+	if id == "" || len(selected) != 1 {
+		return errors.New("当前落地机没有这条中转线路")
+	}
+	entry := selected[0]
+	switch kind {
+	case "relay_tcp_yaml_rollback":
+		return undoConfigEdits(dir, "relay_tcp_yaml:"+id)
+	case "relay_tcp_yaml":
+		panel, err := LoadPanel(remote, landing)
+		if err != nil {
+			return err
+		}
+		local := &doctor{outDir: dir}
+		if local.clients, err = panel.Clients(); err != nil {
+			return err
+		}
+		if local.inbounds, err = panel.Inbounds(); err != nil {
+			return err
+		}
+		changes, err := relayYAMLEdits(entry, local)
+		if err != nil {
+			return err
+		}
+		return applyConfigEdits(dir, kind+":"+id, changes)
+	case "relay_tcp_rules", "relay_tcp_rollback":
+		conn, err := entry.connectSaved()
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if _, err := conn.RunStdin("", relayTCPRepairScript(entry, kind == "relay_tcp_rollback")); err != nil {
+			return errors.New("TCP 规则操作失败，请检查端口占用、备份、权限及 nftables 状态")
+		}
+		return nil
+	default:
+		return errors.New("未知的中转 TCP 修复项")
+	}
 }
 
 func fixRelayRules(landing, id string) error {
@@ -1144,7 +1354,7 @@ func Diagnose(r *Remote, info *ServerInfo, outDir string, log func(string)) ([]F
 		log("检查你电脑上的连接和配置文件…")
 	}
 	d.checkLocal()
-	if findings, err := diagnoseRelays(info.IP, "", log); err != nil {
+	if findings, err := diagnoseRelays(info.IP, "", log, d); err != nil {
 		d.findings = append(d.findings, Finding{ID: "relay_config", Group: "中转线路", Title: "读取中转记录", Status: "warn", Detail: err.Error()})
 	} else {
 		d.findings = append(d.findings, findings...)
@@ -1193,6 +1403,9 @@ func Diagnose(r *Remote, info *ServerInfo, outDir string, log func(string)) ([]F
 }
 
 func RunFix(r *Remote, info *ServerInfo, outDir string, fix string, log func(string)) error {
+	if kind, id, ok := strings.Cut(fix, ":"); ok && strings.HasPrefix(kind, "relay_tcp_") {
+		return fixRelayTCP(r, info.IP, outDir, kind, id)
+	}
 	if id, ok := strings.CutPrefix(fix, "relay_rules:"); ok {
 		return fixRelayRules(info.IP, id)
 	}
