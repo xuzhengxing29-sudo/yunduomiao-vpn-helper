@@ -56,7 +56,12 @@ type cloneView struct {
 	Files   []cloneFile `json:"files"`
 }
 
+var outputRootDir = func() string { return filepath.Join(exeDir(), "输出") }
+
 func writePrivateFile(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
 	file, err := os.CreateTemp(filepath.Dir(path), ".ydm-*")
 	if err != nil {
 		return err
@@ -87,7 +92,9 @@ func readOutputFile(root, path string) ([]byte, error) {
 	}
 	rel, err := filepath.Rel(root, path)
 	name := strings.ToLower(filepath.Base(rel))
-	if err != nil || !filepath.IsLocal(rel) || strings.ContainsAny(rel, ":~") || (!strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, "_分享链接.txt")) {
+	if err != nil || !filepath.IsLocal(rel) || strings.ContainsAny(rel, ":~") ||
+		(!strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, "_分享链接.txt")) ||
+		name == ".yaml" || name == "_分享链接.txt" {
 		return nil, denied
 	}
 	info, err := os.Lstat(root)
@@ -130,7 +137,7 @@ func (app *App) apiFileRead(w http.ResponseWriter, request *http.Request) {
 		fail(w, errors.New("请指定配置文件"))
 		return
 	}
-	data, err := readOutputFile(filepath.Join(exeDir(), "输出"), body.Path)
+	data, err := readOutputFile(outputRootDir(), body.Path)
 	if err != nil {
 		fail(w, err)
 		return
@@ -150,8 +157,9 @@ func (record cloneRecord) email() string {
 }
 
 func (record cloneRecord) valid() bool {
+	stripped := stripFlag(record.Name)
 	return cloneIDPattern.MatchString(record.ID) && record.BaseLine != "" && record.Name != "" && len(record.Name) <= 100 &&
-		record.Name != "." && record.Name != ".." &&
+		record.Name != "." && record.Name != ".." && stripped != "." && stripped != ".." &&
 		!strings.ContainsAny(record.Name, `\/:*?"<>|`) && !strings.HasSuffix(record.Name, "[CN]") && strings.IndexFunc(record.Name, unicode.IsControl) < 0 &&
 		record.Email == record.email() && record.Email != record.BaseLine
 }
@@ -226,11 +234,31 @@ type cloneRouteChange struct {
 	testURL string
 	before  []any
 	updated []any
+	applied bool
 }
 
 func (change *cloneRouteChange) save(panel *Panel, rules []any) error {
 	asObj(change.config["routing"])["rules"] = rules
 	return panel.SaveXray(change.config, change.testURL)
+}
+
+func (change *cloneRouteChange) apply(panel *Panel) error {
+	if err := change.save(panel, change.updated); err != nil {
+		return err
+	}
+	change.applied = true
+	return nil
+}
+
+func (change *cloneRouteChange) rollback(panel *Panel) error {
+	if change == nil || !change.applied {
+		return nil
+	}
+	err := change.save(panel, change.before)
+	if err == nil {
+		change.applied = false
+	}
+	return err
 }
 
 func cloneRestartPrompt(action string) map[string]any {
@@ -274,11 +302,11 @@ func planCloneRouting(panel *Panel, record cloneRecord, add bool) (*cloneRouteCh
 	return &cloneRouteChange{config: config, testURL: testURL, before: rules, updated: kept}, nil
 }
 
-func addClone(panel *Panel, sess *session, record cloneRecord, base PClient, change *cloneRouteChange) (cloneView, error) {
+func addClone(panel *Panel, sess *session, record cloneRecord, base PClient, change *cloneRouteChange) (cloneView, bool, error) {
 	var empty cloneView
 	inbounds, err := panel.Inbounds()
 	if err != nil {
-		return empty, err
+		return empty, false, err
 	}
 	if len(base.InboundIDs) == 0 {
 		for _, inbound := range inbounds {
@@ -292,10 +320,10 @@ func addClone(panel *Panel, sess *session, record cloneRecord, base PClient, cha
 		}
 	}
 	if len(base.InboundIDs) == 0 {
-		return empty, errors.New("无法确认原线路关联的入站")
+		return empty, false, errors.New("无法确认原线路关联的入站")
 	}
 	if _, err := loadRelays(); err != nil {
-		return empty, err
+		return empty, false, err
 	}
 	comment := record.Name
 	if strings.HasSuffix(base.Comment, "[CN]") {
@@ -303,42 +331,42 @@ func addClone(panel *Panel, sess *session, record cloneRecord, base PClient, cha
 	}
 	payload := map[string]any{"client": map[string]any{"email": record.Email, "enable": true, "comment": comment, "flow": base.Flow, "limitIp": 0, "totalGB": record.TotalGB, "expiryTime": record.ExpiryTime}, "inboundIds": base.InboundIDs}
 	if err := os.MkdirAll(sess.outDir, 0700); err != nil {
-		return empty, errors.New("无法创建克隆输出目录")
+		return empty, false, errors.New("无法创建克隆输出目录")
 	}
 	if change != nil {
-		if err := change.save(panel, change.updated); err != nil {
-			return empty, err
+		if err := change.apply(panel); err != nil {
+			return empty, false, err
 		}
 	}
 	response, err := panel.Call("POST", "/panel/api/clients/add", payload)
 	if err := okOrErr(response, err, "创建克隆"); err != nil {
-		return empty, err
+		return empty, true, err
 	}
 	if change != nil {
 		if err := panel.RestartXray(); err != nil {
-			return empty, err
+			return empty, true, err
 		}
 	}
 	clients, err := cloneClients(panel)
 	if err != nil {
-		return empty, err
+		return empty, true, err
 	}
 	client, ok := clients[record.Email]
 	if !ok {
-		return empty, errors.New("面板未返回新增的客户端")
+		return empty, true, errors.New("面板未返回新增的客户端")
 	}
 	client.Comment, client.InboundIDs, client.Flow = comment, base.InboundIDs, base.Flow
 	configs := renderConfigs([]PClient{client}, inbounds, sess.info.IP, sess.outDir)
 	if len(configs) != 1 || configs[0].err != nil {
-		return empty, errors.New("克隆没有可导出的线路")
+		return empty, true, errors.New("克隆没有可导出的线路")
 	}
 	paths := record.paths(sess.outDir)
 	for index, content := range []string{configs[0].clashYAML, configs[0].uriText} {
 		if err := writePrivateFile(paths[index], []byte(content)); err != nil {
-			return empty, errors.New("无法保存克隆配置文件")
+			return empty, true, errors.New("无法保存克隆配置文件")
 		}
 	}
-	return record.view(client, sess.outDir), nil
+	return record.view(client, sess.outDir), true, nil
 }
 
 func (app *App) cloneHandler(action string) http.HandlerFunc {
@@ -439,28 +467,24 @@ func runClone(panel *Panel, sess *session, action string, req cloneRequest, path
 		if err := save(append(records, record)); err != nil {
 			return nil, err
 		}
-		view, err := addClone(panel, sess, record, base, change)
+		view, attempted, err := addClone(panel, sess, record, base, change)
 		if err != nil {
-			current, readErr := cloneClients(panel)
-			if readErr != nil {
-				return nil, errors.Join(err, errors.New("无法确认创建结果，已保留记录，请刷新检查"))
-			}
-			if _, exists := current[record.Email]; exists {
-				if deleteErr := panel.DelClient(record.Email); deleteErr != nil {
-					return nil, errors.Join(err, deleteErr)
+			if attempted {
+				current, readErr := cloneClients(panel)
+				if readErr != nil {
+					return nil, errors.Join(err, errors.New("无法确认创建结果，已保留记录，请刷新检查"))
+				}
+				if _, exists := current[record.Email]; exists {
+					if deleteErr := panel.DelClient(record.Email); deleteErr != nil {
+						return nil, errors.Join(err, deleteErr)
+					}
 				}
 				for _, file := range record.paths(sess.outDir) {
 					_ = os.Remove(file)
 				}
 			}
-			if change != nil {
-				cleanup, routeErr := planCloneRouting(panel, record, false)
-				if routeErr == nil && cleanup != nil {
-					routeErr = cleanup.save(panel, cleanup.updated)
-				}
-				if routeErr != nil {
-					return nil, errors.Join(err, routeErr)
-				}
+			if routeErr := change.rollback(panel); routeErr != nil {
+				return nil, errors.Join(err, routeErr)
 			}
 			return nil, errors.Join(err, save(records))
 		}
@@ -503,21 +527,18 @@ func runClone(panel *Panel, sess *session, action string, req cloneRequest, path
 			if !req.ConfirmRestart {
 				return cloneRestartPrompt("删除"), nil
 			}
-			if err := change.save(panel, change.updated); err != nil {
+			if err := change.apply(panel); err != nil {
 				return nil, err
 			}
 		}
 		if exists {
 			if err := panel.DelClient(record.Email); err != nil {
-				if change != nil {
-					return nil, errors.Join(err, change.save(panel, change.before))
-				}
-				return nil, err
+				return nil, errors.Join(err, change.rollback(panel))
 			}
 		}
 		if change != nil {
 			if err := panel.RestartXray(); err != nil {
-				return nil, errors.Join(err, change.save(panel, change.before))
+				return nil, errors.Join(err, change.rollback(panel))
 			}
 		}
 		for _, file := range record.paths(sess.outDir) {

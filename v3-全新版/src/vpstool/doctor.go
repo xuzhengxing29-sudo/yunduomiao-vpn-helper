@@ -581,6 +581,7 @@ func (d *doctor) checkExits() {
 				Title:  label + "：住宅出口连不上",
 				Status: "bad",
 				Detail: fmt.Sprintf("这条线路现在打不开任何网站。常见原因：住宅 IP 到期或流量用完；账号密码被代理商改了；代理商要求把 VPS 的 IP（%s）加进白名单。到代理商后台确认后，在「管理」里删掉这条再重新添加。", d.info.IP),
+				Advice: "住宅代理由第三方代理商提供，软件无法自动恢复；请在代理商后台核实状态或更换代理后重新添加。",
 			})
 		}
 	}
@@ -749,6 +750,20 @@ func yamlValue(mapping *yaml.Node, key string) string {
 	return ""
 }
 
+func cloneYAMLNode(node *yaml.Node) *yaml.Node {
+	if node == nil {
+		return nil
+	}
+	copied := *node
+	if len(node.Content) > 0 {
+		copied.Content = make([]*yaml.Node, len(node.Content))
+		for index, child := range node.Content {
+			copied.Content[index] = cloneYAMLNode(child)
+		}
+	}
+	return &copied
+}
+
 func setYAMLField(mapping *yaml.Node, key string, want *yaml.Node) bool {
 	if mapping == nil || mapping.Kind != yaml.MappingNode {
 		return false
@@ -758,7 +773,7 @@ func setYAMLField(mapping *yaml.Node, key string, want *yaml.Node) bool {
 		if want == nil {
 			return false
 		}
-		mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, want)
+		mapping.Content = append(mapping.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, cloneYAMLNode(want))
 	} else if want == nil {
 		for index := 1; index < len(mapping.Content); index += 2 {
 			if mapping.Content[index] == current {
@@ -770,7 +785,8 @@ func setYAMLField(mapping *yaml.Node, key string, want *yaml.Node) bool {
 		if current.Kind == want.Kind && current.Tag == want.Tag && current.Value == want.Value && current.Kind == yaml.ScalarNode {
 			return false
 		}
-		current.Kind, current.Tag, current.Value, current.Style, current.Content = want.Kind, want.Tag, want.Value, want.Style, want.Content
+		copied := cloneYAMLNode(want)
+		current.Kind, current.Tag, current.Value, current.Style, current.Content = copied.Kind, copied.Tag, copied.Value, copied.Style, copied.Content
 	}
 	return true
 }
@@ -975,7 +991,7 @@ func realityCompatibility(dir string) Finding {
 	finding := Finding{ID: "reality_compat", Group: "配置文件", Title: "Clash / mihomo 的 Reality 兼容性", Status: "ok", Detail: "未发现缺少混合密钥交换参数的旧配置。"}
 	changes, err := localConfigEdits(dir, compatibleReality)
 	if err != nil {
-		finding.Status, finding.Detail = "warn", err.Error()
+		finding.Status, finding.Detail, finding.Advice = "warn", err.Error(), "无法读取输出目录中的配置文件，暂不能自动修复，请检查目录是否存在及读取权限。"
 	} else if len(changes) > 0 {
 		finding.Status = "warn"
 		finding.Detail = fmt.Sprintf("%d 个配置或分享链接缺少混合密钥交换参数，Clash/mihomo 客户端可能连不上新版 Reality，Hy2 不受影响。", len(changes))
@@ -1165,9 +1181,9 @@ nft -nn list table inet vpsfw 2>/dev/null | awk -v dest="$dest" '
 func relayTCPFindings(entry Relay, env map[string]string, out string) []Finding {
 	busy := relayFinding(entry, "tcp_port", "TCP 入口端口", "ok", fmt.Sprintf("端口 %d 没有本机监听冲突", entry.Ports.TCP443))
 	if env["BUSY"] == "yes" {
-		busy.Status, busy.Detail, busy.Advice = "warn", "中转机有进程监听该 TCP 入口，DNAT 可能截走其流量。", fmt.Sprintf("在中转机执行 ss -lntp 'sport = :%d' 确认进程；在中转设置中改用空闲的 TCP 入口并在云安全组放行新端口。不要停止未知服务。", entry.Ports.TCP443)
+		busy.Status, busy.Detail, busy.Advice = "warn", "中转机有进程监听该 TCP 入口，DNAT 可能截走其流量。", fmt.Sprintf("为避免误停中转机上的未知服务，不能自动处理。请在中转机执行 ss -lntp 'sport = :%d' 确认进程；在中转设置中改用空闲的 TCP 入口并在云安全组放行新端口。", entry.Ports.TCP443)
 	} else if env["BUSY"] != "no" {
-		busy.Status, busy.Detail, busy.Advice = "info", "无法读取 ss 监听状态", fmt.Sprintf("在中转机执行 ss -lntp 'sport = :%d' 检查监听；确认 iproute2 可用后重新体检。", entry.Ports.TCP443)
+		busy.Status, busy.Detail, busy.Advice = "info", "无法读取 ss 监听状态", fmt.Sprintf("未确认端口监听情况，不能自动处理。请在中转机执行 ss -lntp 'sport = :%d' 检查监听；确认 iproute2 可用后重新体检。", entry.Ports.TCP443)
 	}
 	firewall := relayFinding(entry, "tcp_firewall", "TCP 转发防火墙", "ok", "未发现已知的 FORWARD 放行缺口；DNAT 后不走 INPUT。")
 	var missing []string
@@ -1180,7 +1196,7 @@ func relayTCPFindings(entry Relay, env map[string]string, out string) []Finding 
 		}
 	}
 	if len(missing) > 0 {
-		firewall.Status, firewall.Detail, firewall.Advice = "warn", strings.Join(missing, "、")+" 未找到匹配的转发放行规则，可能存在其他策略。", fmt.Sprintf("在中转机按所用防火墙检查 ufw show added、firewall-cmd --list-all、nft list table inet vpsfw 或 iptables -S FORWARD。按需在对应 FORWARD 策略放行 DNAT 到 %s 的 TCP 443 和已建立连接回程；只改 INPUT 无效。", entry.LandingIP)
+		firewall.Status, firewall.Detail, firewall.Advice = "warn", strings.Join(missing, "、")+" 未找到匹配的转发放行规则，可能存在其他策略。", fmt.Sprintf("为避免改动中转机上的其他防火墙规则，不能自动修改外部防火墙。请在中转机按所用防火墙检查 ufw show added、firewall-cmd --list-all、nft list table inet vpsfw 或 iptables -S FORWARD。按需在对应 FORWARD 策略放行 DNAT 到 %s 的 TCP 443 和已建立连接回程；只改 INPUT 无效。", entry.LandingIP)
 	}
 	rules := relayFinding(entry, "tcp_dnat", "TCP 端口映射", "ok", fmt.Sprintf("TCP %d → 落地 TCP 443，转发及地址转换规则齐全", entry.Ports.TCP443))
 	if !relayPortsPresent(entry, out, entry.Ports.entries()[:1]) {
@@ -1217,7 +1233,9 @@ func relayTCPFindings(entry Relay, env map[string]string, out string) []Finding 
 
 func checkRelay(entry Relay, conn panelRunner) []Finding {
 	if entry.validate() != nil {
-		return []Finding{relayFinding(entry, "tcp_port", "TCP 入口端口", "bad", "中转记录无效")}
+		invalid := relayFinding(entry, "tcp_port", "TCP 入口端口", "bad", "中转记录无效")
+		invalid.Advice = "中转记录中的地址或端口无效，不能自动修复，请删除该中转记录后重新添加。"
+		return []Finding{invalid}
 	}
 	script := fmt.Sprintf(`nft -nn list table ip ydm_relay 2>/dev/null || true
 echo "FORWARD=$(sysctl -n net.ipv4.ip_forward)"
@@ -1234,7 +1252,9 @@ true`, entry.LandingIP, relayIPTTag) + "\n" + relayTCPProbe(entry)
 	out, err := conn.RunStdin("", script)
 	var findings []Finding
 	if err != nil {
-		findings = append(findings, relayFinding(entry, "ssh", "远程检查", "warn", "无法读取中转机状态，请检查 SSH 连接和权限"))
+		sshFinding := relayFinding(entry, "ssh", "远程检查", "warn", "无法读取中转机状态，请检查 SSH 连接和权限")
+		sshFinding.Advice = "无法通过 SSH 读取中转机状态，不能自动修复；请确认中转机在线、凭据有效且具备 root 或免密 sudo 权限。"
+		findings = append(findings, sshFinding)
 	} else {
 		env := parseEnvFile(out)
 		rulesOK := env["BOOT"] == "yes" && relayPortsPresent(entry, out, entry.Ports.entries()[1:])
@@ -1251,7 +1271,7 @@ true`, entry.LandingIP, relayIPTTag) + "\n" + relayTCPProbe(entry)
 		tcp := relayFinding(entry, "tcp_landing", "中转到落地 TCP 443", "ok", "连接成功")
 		if env["TCP"] != "yes" {
 			tcp.Status, tcp.Detail = "bad", "连接失败，请检查落地机监听端口和安全组"
-			tcp.Advice = fmt.Sprintf("在落地机执行 ss -lntp 'sport = :443' 检查监听，在落地机防火墙和云控制台安全组入站规则中允许中转机源地址访问 TCP 443；在中转机用 nc -vz -w 5 %s 443 复测。", entry.LandingIP)
+			tcp.Advice = fmt.Sprintf("通常由落地机未监听或云安全组阻断导致，无法在中转机侧自动修复。请在落地机执行 ss -lntp 'sport = :443' 检查监听，在落地机防火墙和云控制台安全组入站规则中允许中转机源地址访问 TCP 443；在中转机用 nc -vz -w 5 %s 443 复测。", entry.LandingIP)
 		}
 		udp := relayFinding(entry, "udp", "中转到落地 UDP 443 / 8443", "info", "探测包已发送，无法据此确认 UDP 可达，请用客户端实测")
 		if env["UDP443"] != "sent" || env["UDP8443"] != "sent" {
@@ -1263,6 +1283,7 @@ true`, entry.LandingIP, relayIPTTag) + "\n" + relayTCPProbe(entry)
 	local := relayFinding(entry, "tcp_local", fmt.Sprintf("本机到中转 TCP %d", entry.Ports.TCP443), "ok", "连接成功")
 	if !relayLocalTCP(entry.RelayIP, entry.Ports.TCP443) {
 		local.Status, local.Detail = "warn", "连接失败，请检查中转机安全组是否已放行入口端口"
+		local.Advice = fmt.Sprintf("可能由中转机云安全组未放行或本地网络阻断导致，软件无法自动修改云安全组。请在中转机云控制台放行 TCP %d 后重试。", entry.Ports.TCP443)
 	}
 	return append(findings, local)
 }
@@ -1429,7 +1450,9 @@ func diagnoseRelays(landing, id string, log func(string), local *doctor) ([]Find
 			if errors.Is(err, errRelayMissingLogin) {
 				status, detail = "info", "记住中转机的登录后才能检查"
 			}
-			findings = append(findings, relayFinding(entry, "login", "中转机登录", status, detail))
+			loginFinding := relayFinding(entry, "login", "中转机登录", status, detail)
+			loginFinding.Advice = "未连接到中转机，不能自动检查和修复中转规则；请在中转设置中重新输入凭据并勾选记住登录。"
+			findings = append(findings, loginFinding)
 			continue
 		}
 		func() {
@@ -1539,7 +1562,7 @@ func Diagnose(r *Remote, info *ServerInfo, outDir string, log func(string)) ([]F
 	}
 	d.checkLocal()
 	if findings, err := diagnoseRelays(info.IP, "", log, d); err != nil {
-		d.findings = append(d.findings, Finding{ID: "relay_config", Group: "中转线路", Title: "读取中转记录", Status: "warn", Detail: err.Error()})
+		d.findings = append(d.findings, Finding{ID: "relay_config", Group: "中转线路", Title: "读取中转记录", Status: "warn", Detail: err.Error(), Advice: "中转配置文件损坏或无法读取，不能自动修复，请检查中转.json 的权限与格式。"})
 	} else {
 		d.findings = append(d.findings, findings...)
 	}
